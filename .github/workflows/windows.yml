@@ -1,0 +1,73 @@
+name: windows
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  test:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [x86_64-pc-windows-msvc]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+          components: rustfmt, clippy
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-${{ matrix.target }}-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --target ${{ matrix.target }} -- -D warnings
+
+      - name: Unit tests
+        run: cargo test --workspace --target ${{ matrix.target }}
+
+      - name: Self-test
+        run: cargo run -p aether-app --target ${{ matrix.target }} -- selftest
+
+      - name: Doctor (informational; hardware varies on CI runners)
+        run: cargo run -p aether-app --target ${{ matrix.target }} -- doctor
+        continue-on-error: true
+
+      - name: Release build
+        run: cargo build -p aether-app --bin aether --release --target ${{ matrix.target }}
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/aether.exe" dist/AETHER.exe
+          "UNSIGNED: no Authenticode certificate is configured for this workflow." |
+            Out-File dist/UNSIGNED.txt -Encoding utf8
+          (Get-FileHash dist/AETHER.exe -Algorithm SHA256).Hash |
+            Out-File dist/SHA256SUMS -Encoding ascii
+          Get-Content dist/SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AETHER-${{ matrix.target }}-unsigned
+          path: dist/
+          if-no-files-found: error
