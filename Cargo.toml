@@ -1,0 +1,62 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/aether-core",
+    "crates/aether-glass",
+    "crates/aether-search",
+    "crates/aether-files",
+    "crates/aether-indexer",
+    "crates/aether-apps",
+    "crates/aether-sysinfo",
+    "crates/aether-widgets",
+    "crates/aether-ui",
+    "crates/aether-automation",
+    "crates/aether-extensions",
+    "crates/aether-security",
+    "crates/aether-platform",
+    "crates/aether-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/aether-os/aether"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+rusqlite = { version = "0.32", features = ["bundled"] }
+aes-gcm = "0.10"
+argon2 = "0.5"
+zeroize = "1"
+
+aether-core = { path = "crates/aether-core" }
+aether-glass = { path = "crates/aether-glass" }
+aether-search = { path = "crates/aether-search" }
+aether-indexer = { path = "crates/aether-indexer" }
+aether-files = { path = "crates/aether-files" }
+aether-apps = { path = "crates/aether-apps" }
+aether-sysinfo = { path = "crates/aether-sysinfo" }
+aether-widgets = { path = "crates/aether-widgets" }
+aether-ui = { path = "crates/aether-ui" }
+aether-automation = { path = "crates/aether-automation" }
+aether-extensions = { path = "crates/aether-extensions" }
+aether-security = { path = "crates/aether-security" }
+aether-platform = { path = "crates/aether-platform" }
+
+# Size and latency budget: the base executable is meant to stay small and start
+# fast, so optimisation favours size with full LTO and symbols stripped.
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+incremental = false
+
+[profile.sizecheck]
+inherits = "release"
+opt-level = "z"

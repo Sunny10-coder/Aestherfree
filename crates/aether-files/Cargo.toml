@@ -1,0 +1,12 @@
+[package]
+name = "aether-files"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Real filesystem operations, conflict resolution, hashing and directory comparison"
+
+[dependencies]
+serde.workspace = true
+sha2.workspace = true
+aether-core.workspace = true

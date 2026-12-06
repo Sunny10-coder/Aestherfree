@@ -1,0 +1,12 @@
+[package]
+name = "aether-widgets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "72-widget registry with capability gating and a polling scheduler"
+
+[dependencies]
+serde.workspace = true
+aether-core.workspace = true
+aether-sysinfo.workspace = true

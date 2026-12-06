@@ -1,0 +1,27 @@
+[package]
+name = "aether-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "AETHER OS command-line entry point: self-test, capability report, environment doctor"
+
+[[bin]]
+name = "aether"
+path = "src/main.rs"
+
+[dependencies]
+aether-core.workspace = true
+aether-glass.workspace = true
+aether-search.workspace = true
+aether-files.workspace = true
+aether-indexer.workspace = true
+aether-apps.workspace = true
+aether-sysinfo.workspace = true
+aether-widgets.workspace = true
+aether-ui.workspace = true
+aether-automation.workspace = true
+aether-extensions.workspace = true
+aether-security.workspace = true
+aether-platform.workspace = true
+serde_json.workspace = true

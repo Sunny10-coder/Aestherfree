@@ -1,0 +1,11 @@
+[package]
+name = "aether-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Shared design tokens, geometry, motion and configuration for AETHER OS"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

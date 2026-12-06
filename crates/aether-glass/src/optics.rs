@@ -1,0 +1,471 @@
+//! The optical model behind AETHER Glass.
+//!
+//! This is a physically inspired approximation, not a renderer of a real pane of
+//! glass: a rounded-rect signed distance field becomes a surface normal, the normal
+//! refracts the captured backdrop through a thin lens, and Fresnel terms add rim
+//! light plus a contact shadow. Everything here is deterministic maths so it can be
+//! tested on any host and then uploaded verbatim to the HLSL shaders.
+
+use crate::material::GlassMaterial;
+
+/// GPU constant buffer shared with `shaders/glass.hlsl`.
+///
+/// Field order and padding must match the HLSL `cbuffer GlassConstants`. The struct
+/// is 112 bytes (7 * 16-byte registers), which is what `size_of` asserts below.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlassUniforms {
+    /// Straight RGBA tint.
+    pub tint: [f32; 4],
+    /// Specular colour (usually white with the highlight strength in alpha).
+    pub highlight: [f32; 4],
+    /// Inverse backdrop texture size, in pixels.
+    pub inv_backdrop_size: [f32; 2],
+    /// Corner radius in physical pixels.
+    pub radius: f32,
+    /// Lens displacement strength.
+    pub refraction: f32,
+    /// Apparent thickness.
+    pub thickness: f32,
+    /// Chromatic dispersion.
+    pub dispersion: f32,
+    /// Backdrop saturation multiplier.
+    pub saturation: f32,
+    /// Seconds since the surface appeared, for animated highlights.
+    pub time: f32,
+    /// Median backdrop luminance in 0..=1.
+    pub luminance: f32,
+    /// Surface opacity.
+    pub opacity: f32,
+    /// Blur radius in physical pixels.
+    pub blur_radius: f32,
+    /// Per-corner radii: top-left, top-right, bottom-right, bottom-left.
+    pub corners: [f32; 4],
+    /// x: contact shadow alpha, y: contact spread, z: ambient alpha, w: ambient blur.
+    pub shadow: [f32; 4],
+    pub _pad: f32,
+}
+
+const _: () = assert!(std::mem::size_of::<GlassUniforms>() == 112);
+const _: () = assert!(std::mem::size_of::<GlassUniforms>() % 16 == 0);
+
+impl GlassUniforms {
+    /// Build the constant buffer for a material at a physical pixel size.
+    pub fn from_material(
+        material: &GlassMaterial,
+        backdrop_px: [u32; 2],
+        dpi_scale: f32,
+        time: f32,
+        luminance: f32,
+    ) -> Self {
+        let w = backdrop_px[0].max(1) as f32;
+        let h = backdrop_px[1].max(1) as f32;
+        let scale = dpi_scale.clamp(0.5, 4.0);
+        let r = material.corner_radius * scale;
+        Self {
+            tint: material.tint,
+            highlight: [1.0, 1.0, 1.0, material.highlight],
+            inv_backdrop_size: [1.0 / w, 1.0 / h],
+            radius: r,
+            refraction: material.refraction,
+            thickness: material.thickness,
+            dispersion: material.dispersion,
+            saturation: material.saturation,
+            time,
+            luminance,
+            opacity: material.opacity,
+            blur_radius: material.blur_radius * scale,
+            corners: [r, r, r, r],
+            shadow: [
+                material.shadow * 0.35,
+                6.0 * scale,
+                material.shadow * 0.5,
+                18.0 * scale,
+            ],
+            _pad: 0.0,
+        }
+    }
+}
+
+/// Schlick approximation of the Fresnel reflectance for an unpolarised dielectric.
+/// `cos_theta` is the cosine of the angle between view and surface normal.
+pub fn fresnel(cos_theta: f32, f0: f32) -> f32 {
+    let c = cos_theta.clamp(0.0, 1.0);
+    let m = 1.0 - c;
+    f0 + (1.0 - f0) * m.powi(5)
+}
+
+/// Fresnel reflectance at normal incidence for an interface with `ior`.
+pub fn f0_from_ior(ior: f32) -> f32 {
+    let n = ior.max(1.0);
+    let t = (n - 1.0) / (n + 1.0);
+    (t * t).clamp(0.0, 1.0)
+}
+
+/// Displacement vector for a point on the glass surface.
+///
+/// `normal` is the outward surface normal in tangent space, `edge_distance` the
+/// distance to the nearest edge in pixels, and `radius` the corner radius. The lens
+/// bends light most near the rim, which is what gives the characteristic thick-edge
+/// look; the falloff is smooth so there is no visible seam in the middle.
+pub fn refraction_offset(
+    normal: [f32; 2],
+    edge_distance: f32,
+    radius: f32,
+    material: &GlassMaterial,
+    scale: f32,
+) -> [f32; 2] {
+    let r = radius.max(1.0);
+    // 0 at the centre, 1 at the rim.
+    let rim = (1.0 - (edge_distance.max(0.0) / r).min(1.0)).powf(1.6);
+    let lens = (material.ior - 1.0) * 2.0 * material.thickness;
+    let amount = material.refraction * lens * rim * 14.0 * scale;
+    [normal[0] * amount, normal[1] * amount]
+}
+
+/// Per-channel displacement multipliers for chromatic dispersion.
+pub fn chromatic_spread(material: &GlassMaterial) -> [f32; 3] {
+    // Blue bends more than red: index of refraction rises toward short wavelengths.
+    let d = material.dispersion * 0.22;
+    let red = 1.0 - d;
+    let green = 1.0;
+    let blue = 1.0 + d;
+    [red, green, blue]
+}
+
+/// Edge light bending: a bright, thin rim whose intensity depends on how steeply the
+/// surface curves away from the viewer.
+pub fn edge_light(cos_theta: f32, ior: f32, strength: f32) -> f32 {
+    let rim = 1.0 - cos_theta.clamp(0.0, 1.0);
+    let f = fresnel(cos_theta, f0_from_ior(ior));
+    (f * 1.6 + rim.powi(3) * 0.35) * strength.clamp(0.0, 1.0)
+}
+
+/// Weighted median-ish luminance of a backdrop sample grid.
+///
+/// Samples near the centre of the surface matter more, because that is where the
+/// content the user reads sits. An empty grid reports mid grey rather than 0, so a
+/// failed capture cannot produce white text on a white window.
+pub fn adaptive_luminance(samples: &[[f32; 3]]) -> f32 {
+    if samples.is_empty() {
+        return 0.5;
+    }
+    let n = samples.len();
+    let side = (n as f32).sqrt().ceil().max(1.0);
+    let center = (side - 1.0) * 0.5;
+    let mut weighted = 0.0;
+    let mut total = 0.0;
+    for (i, s) in samples.iter().enumerate() {
+        let x = (i as f32 % side) - center;
+        let y = (i as f32 / side).floor() - center;
+        let dist = (x * x + y * y).sqrt() / (center.max(0.5) * 1.4142);
+        let weight = 1.0 - dist.clamp(0.0, 1.0) * 0.6;
+        let l = 0.2126 * s[0] + 0.7152 * s[1] + 0.0722 * s[2];
+        weighted += l * weight;
+        total += weight;
+    }
+    if total <= 0.0 {
+        0.5
+    } else {
+        (weighted / total).clamp(0.0, 1.0)
+    }
+}
+
+/// Text colour plus the scrim the surface must draw behind it.
+///
+/// Mid-grey wallpaper is the hard case: neither white nor black text alone reaches
+/// WCAG AA there, which is why a real glass material needs a contrast scrim rather
+/// than pretending transparency is free.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Foreground {
+    pub color: [f32; 4],
+    /// Alpha of an opaque scrim (black or white) drawn behind text.
+    pub scrim_alpha: f32,
+    pub scrim_dark: bool,
+}
+
+const TEXT_LIGHT: [f32; 4] = [0.98, 0.98, 1.0, 0.96];
+const TEXT_DARK: [f32; 4] = [0.06, 0.07, 0.10, 0.96];
+// Rec.709 luminance of the two text colours above, precomputed.
+const TEXT_LIGHT_LUM: f32 = 0.9814;
+const TEXT_DARK_LUM: f32 = 0.0700;
+/// Safety margin so floating point rounding cannot drop below the AA target.
+const CONTRAST_MARGIN: f32 = 0.006;
+/// Target AA contrast for body text.
+pub const MIN_CONTRAST: f32 = 4.5;
+
+/// Text/icon colour and scrim that keep a WCAG-AA contrast ratio against the glass.
+pub fn foreground_for(luminance: f32) -> Foreground {
+    let lum = luminance.clamp(0.0, 1.0);
+    // Light text needs the backdrop at or below this luminance to hit AA.
+    let light_limit = (TEXT_LIGHT_LUM + 0.05) / MIN_CONTRAST - 0.05 - CONTRAST_MARGIN;
+    // Dark text needs the backdrop at or above this luminance.
+    let dark_limit = (TEXT_DARK_LUM + 0.05) * MIN_CONTRAST - 0.05 + CONTRAST_MARGIN;
+
+    let light_alpha = if lum <= light_limit {
+        0.0
+    } else if lum >= 1.0 {
+        1.0
+    } else {
+        (1.0 - light_limit / lum).clamp(0.0, 1.0)
+    };
+    let dark_alpha = if lum >= dark_limit {
+        0.0
+    } else {
+        ((dark_limit - lum) / (1.0 - lum).max(1e-3)).clamp(0.0, 1.0)
+    };
+
+    if light_alpha <= dark_alpha + 0.02 {
+        Foreground {
+            color: TEXT_LIGHT,
+            scrim_alpha: light_alpha.min(0.9),
+            scrim_dark: true,
+        }
+    } else {
+        Foreground {
+            color: TEXT_DARK,
+            scrim_alpha: dark_alpha.min(0.9),
+            scrim_dark: false,
+        }
+    }
+}
+
+/// Relative luminance contrast ratio, used by tests and the settings preview.
+pub fn contrast_ratio(l1: f32, l2: f32) -> f32 {
+    let a = l1.max(l2) + 0.05;
+    let b = l1.min(l2) + 0.05;
+    a / b
+}
+
+/// Derive an accent colour from wallpaper samples.
+///
+/// The result is the most saturated frequent hue, normalised for contrast so an
+/// almost-white wallpaper still produces a usable accent rather than pale grey.
+pub fn accent_from_wallpaper(samples: &[[f32; 3]]) -> [f32; 4] {
+    if samples.is_empty() {
+        return [0.47, 0.66, 1.0, 1.0];
+    }
+    let mut best = [0.47, 0.66, 1.0];
+    let mut best_score = f32::MIN;
+    for s in samples {
+        let (h, sat, val) = rgb_to_hsv(s[0], s[1], s[2]);
+        // Mid-to-bright, saturated colours read best as accents.
+        let score = sat * 0.75 + (1.0 - (val - 0.6).abs()) * 0.25;
+        if score > best_score {
+            best_score = score;
+            let _ = h;
+            let out_sat = sat.max(0.45).min(0.95);
+            let out_val = val.clamp(0.55, 0.95);
+            let (r, g, b) = hsv_to_rgb(h, out_sat, out_val);
+            best = [r, g, b];
+        }
+    }
+    [best[0], best[1], best[2], 1.0]
+}
+
+pub fn rgb_to_hsv(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let delta = max - min;
+    let h = if delta.abs() < 1e-6 {
+        0.0
+    } else if (max - r).abs() < 1e-6 {
+        60.0 * (((g - b) / delta) % 6.0)
+    } else if (max - g).abs() < 1e-6 {
+        60.0 * ((b - r) / delta + 2.0)
+    } else {
+        60.0 * ((r - g) / delta + 4.0)
+    };
+    let h = if h < 0.0 { h + 360.0 } else { h };
+    let s = if max <= 1e-6 { 0.0 } else { delta / max };
+    (h, s, max)
+}
+
+pub fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (f32, f32, f32) {
+    let c = v * s;
+    let h = ((h % 360.0) + 360.0) % 360.0;
+    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+    let (r1, g1, b1) = match (h / 60.0) as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = v - c;
+    (r1 + m, g1 + m, b1 + m)
+}
+
+/// Which rendering path the current machine can support.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GlassMode {
+    /// DXGI desktop duplication + D3D11 refraction shader.
+    Refraction,
+    /// DWM acrylic on the window itself, no captured backdrop.
+    Acrylic,
+    /// Opaque brush; used for high contrast, remote sessions and remote GPUs.
+    Opaque,
+}
+
+impl GlassMode {
+    /// Honest capability selection. Refraction is only chosen when capture actually
+    /// worked (or is at least known-good), not optimistically.
+    pub fn choose(
+        has_capture: bool,
+        composition_enabled: bool,
+        high_contrast: bool,
+        material: &GlassMaterial,
+    ) -> GlassMode {
+        if high_contrast || !composition_enabled || !material.needs_backdrop() {
+            GlassMode::Opaque
+        } else if has_capture {
+            GlassMode::Refraction
+        } else {
+            GlassMode::Acrylic
+        }
+    }
+
+    pub const fn description(self) -> &'static str {
+        match self {
+            GlassMode::Refraction => "real-time refraction (captured backdrop)",
+            GlassMode::Acrylic => "DWM acrylic fallback",
+            GlassMode::Opaque => "opaque fallback",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::material::Preset;
+
+    #[test]
+    fn uniforms_are_gpu_register_aligned() {
+        assert_eq!(std::mem::size_of::<GlassUniforms>(), 112);
+        assert_eq!(std::mem::align_of::<GlassUniforms>(), 4);
+    }
+
+    #[test]
+    fn uniforms_scale_with_dpi() {
+        let m = Preset::LiquidGlass.material();
+        let a = GlassUniforms::from_material(&m, [800, 600], 1.0, 0.0, 0.3);
+        let b = GlassUniforms::from_material(&m, [800, 600], 2.0, 0.0, 0.3);
+        assert!((b.radius - a.radius * 2.0).abs() < 0.01);
+        assert!((b.blur_radius - a.blur_radius * 2.0).abs() < 0.01);
+        assert!((a.inv_backdrop_size[0] - 1.0 / 800.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn fresnel_is_monotonic_and_bounded() {
+        let mut prev = fresnel(1.0, 0.04);
+        assert!((prev - 0.04).abs() < 1e-6);
+        for i in 0..100 {
+            let c = 1.0 - i as f32 / 100.0;
+            let f = fresnel(c, 0.04);
+            assert!(f >= prev - 1e-6, "fresnel must not decrease");
+            assert!((0.0..=1.0).contains(&f));
+            prev = f;
+        }
+        assert!(fresnel(0.0, 0.04) > 0.99);
+    }
+
+    #[test]
+    fn f0_matches_known_glass_value() {
+        let f0 = f0_from_ior(1.5);
+        assert!((f0 - 0.04).abs() < 0.001, "f0={f0}");
+    }
+
+    #[test]
+    fn refraction_is_stronger_at_the_rim_than_at_the_centre() {
+        let m = Preset::LiquidGlass.material();
+        let centre = refraction_offset([1.0, 0.0], 100.0, 20.0, &m, 1.0);
+        let rim = refraction_offset([1.0, 0.0], 0.0, 20.0, &m, 1.0);
+        assert!(rim[0] > centre[0]);
+        // A zero-refraction material does not displace anything.
+        let mut flat = m.clone();
+        flat.refraction = 0.0;
+        assert_eq!(
+            refraction_offset([1.0, 0.0], 0.0, 20.0, &flat, 1.0),
+            [0.0, 0.0]
+        );
+    }
+
+    #[test]
+    fn dispersion_separates_blue_more_than_red() {
+        let m = Preset::CyberGlass.material();
+        let spread = chromatic_spread(&m);
+        assert!(spread[0] < spread[1] && spread[1] < spread[2]);
+    }
+
+    #[test]
+    fn luminance_tracks_backdrop_brightness() {
+        let dark = vec![[0.02, 0.02, 0.03]; 16];
+        let light = vec![[0.95, 0.95, 0.94]; 16];
+        assert!(adaptive_luminance(&dark) < 0.1);
+        assert!(adaptive_luminance(&light) > 0.9);
+        assert_eq!(adaptive_luminance(&[]), 0.5);
+    }
+
+    #[test]
+    fn foreground_choice_meets_contrast_targets() {
+        for lum in [0.0, 0.05, 0.1, 0.2, 0.35, 0.5, 0.7, 0.9, 1.0] {
+            let fg = foreground_for(lum);
+            let scrim_lum = if fg.scrim_dark { 0.0 } else { 1.0 };
+            let bg = lum * (1.0 - fg.scrim_alpha) + scrim_lum * fg.scrim_alpha;
+            let fg_lum = 0.2126 * fg.color[0] + 0.7152 * fg.color[1] + 0.0722 * fg.color[2];
+            let ratio = contrast_ratio(fg_lum, bg);
+            assert!(
+                ratio >= MIN_CONTRAST,
+                "lum={lum} scrim={} ratio={ratio}",
+                fg.scrim_alpha
+            );
+        }
+    }
+
+    #[test]
+    fn wallpaper_accent_is_saturated_and_usable() {
+        let samples = vec![
+            [0.9, 0.92, 0.95],
+            [0.88, 0.9, 0.93],
+            [0.12, 0.55, 0.86],
+            [0.9, 0.91, 0.94],
+        ];
+        let accent = accent_from_wallpaper(&samples);
+        let (_, sat, val) = rgb_to_hsv(accent[0], accent[1], accent[2]);
+        assert!(sat >= 0.4, "sat={sat}");
+        assert!((0.5..=1.0).contains(&val), "val={val}");
+        assert_eq!(accent_from_wallpaper(&[]).len(), 4);
+    }
+
+    #[test]
+    fn hsv_round_trips() {
+        for (r, g, b) in [
+            (0.2_f32, 0.5_f32, 0.9_f32),
+            (1.0, 0.0, 0.0),
+            (0.5, 0.5, 0.5),
+        ] {
+            let (h, s, v) = rgb_to_hsv(r, g, b);
+            let (r2, g2, b2) = hsv_to_rgb(h, s, v);
+            assert!((r - r2).abs() < 1e-3 && (g - g2).abs() < 1e-3 && (b - b2).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn glass_mode_degrades_honestly() {
+        let m = Preset::LiquidGlass.material();
+        assert_eq!(
+            GlassMode::choose(true, true, false, &m),
+            GlassMode::Refraction
+        );
+        assert_eq!(
+            GlassMode::choose(false, true, false, &m),
+            GlassMode::Acrylic
+        );
+        assert_eq!(GlassMode::choose(true, true, true, &m), GlassMode::Opaque);
+        assert_eq!(
+            GlassMode::choose(true, true, false, &Preset::TransparentMinimal.material()),
+            GlassMode::Opaque
+        );
+    }
+}

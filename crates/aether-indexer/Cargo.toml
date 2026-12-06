@@ -1,0 +1,13 @@
+[package]
+name = "aether-indexer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Incremental SQLite file index with fast prefix search"
+
+[dependencies]
+rusqlite.workspace = true
+serde.workspace = true
+aether-files.workspace = true
+aether-search.workspace = true

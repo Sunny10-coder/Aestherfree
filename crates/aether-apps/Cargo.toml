@@ -1,0 +1,11 @@
+[package]
+name = "aether-apps"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Installed application discovery and injection-safe launching"
+
+[dependencies]
+serde.workspace = true
+aether-search.workspace = true

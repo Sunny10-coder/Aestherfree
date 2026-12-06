@@ -1,0 +1,10 @@
+[package]
+name = "aether-automation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Trigger/action automation with guardrails, cooldowns and an audit trail"
+
+[dependencies]
+serde.workspace = true

@@ -1,0 +1,11 @@
+[package]
+name = "aether-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Notch, dock and profile behaviour shared by the renderer"
+
+[dependencies]
+serde.workspace = true
+aether-core.workspace = true

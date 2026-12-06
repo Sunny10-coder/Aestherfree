@@ -1,0 +1,10 @@
+[package]
+name = "aether-glass"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "AETHER Glass: optical simulation, material presets and HLSL shaders"
+
+[dependencies]
+serde.workspace = true
