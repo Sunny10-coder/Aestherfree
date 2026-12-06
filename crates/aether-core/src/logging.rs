@@ -73,7 +73,7 @@ impl Redactor {
         let user = std::env::var("USERNAME")
             .or_else(|_| std::env::var("USER"))
             .ok()
-            .filter(|s| s.len() > 1 && s.to_ascii_lowercase() != "root");
+            .filter(|s| s.len() > 1 && !s.eq_ignore_ascii_case("root"));
         Self {
             home,
             user,

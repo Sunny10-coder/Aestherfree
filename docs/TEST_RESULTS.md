@@ -73,8 +73,12 @@ crates build and test normally on the host.
 - File-manager window, dock, notch and task-manager windows do not exist yet (see
   CAPABILITY_MATRIX.md).
 - Performance targets (memory, warm-launch latency, idle CPU): never measured.
-- `scripts/build.ps1`, `scripts/release.ps1`, `scripts/installer.iss` and
-  `.github/workflows/windows.yml`: written, never executed.
+- `scripts/build.ps1`, `scripts/release.ps1`, `scripts/installer.iss`: written, never
+  executed.
+- `.github/workflows/windows.yml`: has run on GitHub Actions. The first run failed at the
+  Clippy step on lints that are now fixed and pass locally on `x86_64-pc-windows-msvc`
+  (`cargo clippy --workspace --all-targets -- -D warnings`); the Windows test run and
+  the release/package steps have not yet been observed green.
 - Code signing: no certificate, therefore no signed artifact and no claim of one.
 
 ## Reproduce

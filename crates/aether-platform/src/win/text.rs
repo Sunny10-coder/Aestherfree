@@ -280,7 +280,7 @@ impl TextCanvas<'_> {
             .ok_or_else(|| windows::core::Error::from(E_FAIL))
     }
 
-    /// Draw one single-line run, clipped to `max_width` without wrapping.
+    /// Draw one single-line run, clipped to `max_size` (width, height) without wrapping.
     pub fn text(
         &self,
         text: &str,
@@ -288,12 +288,12 @@ impl TextCanvas<'_> {
         tone: Tone,
         x: f32,
         y: f32,
-        max_width: f32,
-        max_height: f32,
+        max_size: (f32, f32),
     ) -> WinResult<()> {
         if text.is_empty() {
             return Ok(());
         }
+        let (max_width, max_height) = max_size;
         let units: Vec<u16> = text.encode_utf16().collect();
         let format = self.format(style)?;
         let layout = unsafe {

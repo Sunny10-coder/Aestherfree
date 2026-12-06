@@ -205,10 +205,8 @@ impl Manifest {
                         return Err(ManifestError::WildcardPermission(perm.summary()));
                     }
                 }
-                Permission::ProcessSpawn { executables } => {
-                    if executables.is_empty() {
-                        return Err(ManifestError::MissingPermissions("executables".into()));
-                    }
+                Permission::ProcessSpawn { executables } if executables.is_empty() => {
+                    return Err(ManifestError::MissingPermissions("executables".into()));
                 }
                 _ => {}
             }

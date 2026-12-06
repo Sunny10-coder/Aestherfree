@@ -22,7 +22,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.80"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/aether-os/aether"
+repository = "https://github.com/Sunny10-coder/Aestherfree"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }

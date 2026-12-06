@@ -32,7 +32,6 @@ fn filetime_to_u64(ft: FILETIME) -> u64 {
 struct ProcSample {
     cpu_ticks: u64,
     last_seen: Instant,
-    cpu_percent: f32,
 }
 
 pub struct WindowsTelemetry {
@@ -284,7 +283,6 @@ impl TelemetryProvider for WindowsTelemetry {
                             ProcSample {
                                 cpu_ticks: ticks,
                                 last_seen: now,
-                                cpu_percent,
                             },
                         );
                         let created_u64 = filetime_to_u64(created);

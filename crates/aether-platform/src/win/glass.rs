@@ -15,9 +15,9 @@ use windows::Win32::Graphics::Direct3D::ID3DBlob;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 
-/// A ping-pong render target used between passes.
+/// A ping-pong render target used between passes. The texture itself is kept alive
+/// by the views created from it.
 struct Intermediate {
-    texture: ID3D11Texture2D,
     rtv: ID3D11RenderTargetView,
     srv: ID3D11ShaderResourceView,
     width: u32,
@@ -48,7 +48,6 @@ fn create_intermediate(device: &ID3D11Device, width: u32, height: u32) -> WinRes
     let mut srv = None;
     unsafe { device.CreateShaderResourceView(&texture, None, Some(&mut srv))? };
     Ok(Intermediate {
-        texture,
         rtv: rtv.ok_or_else(|| windows::core::Error::from(E_FAIL))?,
         srv: srv.ok_or_else(|| windows::core::Error::from(E_FAIL))?,
         width,
@@ -111,7 +110,7 @@ impl GlassPipeline {
             )?
         };
 
-        let mut load = |name: &str| -> WinResult<ID3D11PixelShader> {
+        let load = |name: &str| -> WinResult<ID3D11PixelShader> {
             let source = PASSES
                 .iter()
                 .find(|p| p.name == name)
@@ -253,9 +252,9 @@ impl GlassPipeline {
         srv: &ID3D11ShaderResourceView,
         target: &ID3D11RenderTargetView,
         blend: &ID3D11BlendState,
-        width: u32,
-        height: u32,
+        size: (u32, u32),
     ) {
+        let (width, height) = size;
         unsafe {
             let viewport = D3D11_VIEWPORT {
                 TopLeftX: 0.0,
@@ -301,8 +300,7 @@ impl GlassPipeline {
             backdrop,
             &self.a.rtv,
             &self.blend_opaque,
-            width,
-            height,
+            (width, height),
         );
         // 2/3. Separable blur (shader samples both axes from the previous pass; the
         //     second pass uses the horizontally blurred texture).
@@ -312,8 +310,7 @@ impl GlassPipeline {
             &self.a.srv,
             &self.b.rtv,
             &self.blend_opaque,
-            width,
-            height,
+            (width, height),
         );
         self.pass(
             context,
@@ -321,8 +318,7 @@ impl GlassPipeline {
             &self.b.srv,
             &self.a.rtv,
             &self.blend_opaque,
-            width,
-            height,
+            (width, height),
         );
         // 4. Chromatic displacement.
         self.pass(
@@ -331,8 +327,7 @@ impl GlassPipeline {
             &self.a.srv,
             &self.b.rtv,
             &self.blend_opaque,
-            width,
-            height,
+            (width, height),
         );
         // 5. Preserve the displaced result for the next frame's blur history.
         std::mem::swap(&mut self.a, &mut self.b);
@@ -343,8 +338,7 @@ impl GlassPipeline {
             &self.a.srv,
             back_buffer,
             &self.blend_premultiplied,
-            width,
-            height,
+            (width, height),
         );
         Ok(())
     }

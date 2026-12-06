@@ -327,8 +327,7 @@ impl Launcher {
                     Tone::Tertiary,
                     28.0,
                     22.0,
-                    width_dip - 56.0,
-                    40.0,
+                    (width_dip - 56.0, 40.0),
                 )?;
             } else {
                 canvas.text(
@@ -337,8 +336,7 @@ impl Launcher {
                     Tone::Primary,
                     28.0,
                     22.0,
-                    width_dip - 56.0,
-                    40.0,
+                    (width_dip - 56.0, 40.0),
                 )?;
                 if caret_on {
                     let (advance, _) = canvas.measure(&query, TextStyle::Display)?;
@@ -365,8 +363,7 @@ impl Launcher {
                     Tone::Secondary,
                     32.0,
                     100.0,
-                    width_dip - 64.0,
-                    24.0,
+                    (width_dip - 64.0, 24.0),
                 )?;
             }
 
@@ -381,8 +378,7 @@ impl Launcher {
                     Tone::Primary,
                     32.0,
                     y,
-                    width_dip - 72.0,
-                    22.0,
+                    (width_dip - 72.0, 22.0),
                 )?;
                 if !row.subtitle.is_empty() {
                     canvas.text(
@@ -391,8 +387,7 @@ impl Launcher {
                         Tone::Secondary,
                         32.0,
                         y + 20.0,
-                        width_dip - 72.0,
-                        16.0,
+                        (width_dip - 72.0, 16.0),
                     )?;
                 }
                 y += 52.0;
@@ -404,8 +399,7 @@ impl Launcher {
                 Tone::Tertiary,
                 28.0,
                 height_dip - 32.0,
-                width_dip - 56.0,
-                18.0,
+                (width_dip - 56.0, 18.0),
             )?;
             Ok(())
         })?;

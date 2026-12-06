@@ -159,13 +159,7 @@ pub fn match_score(needle: &str, haystack: &str) -> Option<FuzzyMatch> {
 
     // 6. Typo tolerance: compare against the best-aligned window of similar length
     //    and against each word of the haystack.
-    let max_dist = if n.len() <= 3 {
-        1
-    } else if n.len() <= 8 {
-        1
-    } else {
-        2
-    };
+    let max_dist = if n.len() <= 8 { 1 } else { 2 };
     let mut best: Option<(usize, usize)> = None; // (distance, start)
     for start in 0..h.len() {
         for len in n.len().saturating_sub(1)..=(n.len() + 1) {

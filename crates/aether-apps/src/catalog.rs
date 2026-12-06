@@ -7,7 +7,7 @@
 //! to produce raw `Discovered` records.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -83,7 +83,7 @@ impl AppEntry {
     }
 }
 
-fn make_id(name: &str, exe: &PathBuf) -> String {
+fn make_id(name: &str, exe: &Path) -> String {
     let stem = exe
         .file_stem()
         .map(|s| s.to_string_lossy().to_lowercase())
@@ -134,7 +134,7 @@ pub fn merge(discovered: Vec<AppEntry>) -> Vec<AppEntry> {
         }
     }
     let mut out: Vec<AppEntry> = by_id.into_values().filter(|e| !e.hidden).collect();
-    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out.sort_by_key(|a| a.name.to_lowercase());
     out
 }
 

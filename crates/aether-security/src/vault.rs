@@ -73,17 +73,9 @@ impl std::fmt::Display for VaultError {
 
 impl std::error::Error for VaultError {}
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Vault {
     pub params: VaultParams,
-}
-
-impl Default for Vault {
-    fn default() -> Self {
-        Self {
-            params: VaultParams::default(),
-        }
-    }
 }
 
 fn derive(

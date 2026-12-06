@@ -248,23 +248,20 @@ impl Notch {
     /// Advance the morph animation. Returns true while still animating.
     pub fn advance(&mut self, dt: f32, reduced_motion: bool) -> bool {
         let geo = NotchGeometry::for_state(&self.target, self.idle_width, self.ui_scale);
-        let animating = {
-            let w = self.width.step(self.spring, geo.size.w, dt, reduced_motion);
-            let h = self
-                .height
-                .step(self.spring, geo.size.h, dt, reduced_motion);
-            let c = self
-                .corner
-                .step(self.spring, geo.corners.tl, dt, reduced_motion);
-            let settled = (w - geo.size.w).abs() < 0.25
-                && (h - geo.size.h).abs() < 0.25
-                && (c - geo.corners.tl).abs() < 0.25;
-            if settled {
-                self.current = self.target.clone();
-            }
-            !settled
-        };
-        animating
+        let w = self.width.step(self.spring, geo.size.w, dt, reduced_motion);
+        let h = self
+            .height
+            .step(self.spring, geo.size.h, dt, reduced_motion);
+        let c = self
+            .corner
+            .step(self.spring, geo.corners.tl, dt, reduced_motion);
+        let settled = (w - geo.size.w).abs() < 0.25
+            && (h - geo.size.h).abs() < 0.25
+            && (c - geo.corners.tl).abs() < 0.25;
+        if settled {
+            self.current = self.target.clone();
+        }
+        !settled
     }
 
     pub fn size(&self) -> Size {

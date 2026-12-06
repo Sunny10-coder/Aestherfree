@@ -182,11 +182,13 @@ mod tests {
 
     #[test]
     fn design_tokens_are_ordered() {
-        assert!(RADIUS_XS < RADIUS_SM);
-        assert!(RADIUS_SM < RADIUS_MD && RADIUS_MD < RADIUS_LG && RADIUS_LG < RADIUS_XL);
-        assert!(TYPE_CAPTION < TYPE_BODY && TYPE_BODY < TYPE_TITLE && TYPE_TITLE < TYPE_DISPLAY);
-        assert!(NOTCH_IDLE_HEIGHT < NOTCH_COMPACT_HEIGHT);
-        assert!(NOTCH_COMPACT_HEIGHT < NOTCH_EXPANDED_HEIGHT);
+        const { assert!(RADIUS_XS < RADIUS_SM) };
+        const { assert!(RADIUS_SM < RADIUS_MD && RADIUS_MD < RADIUS_LG && RADIUS_LG < RADIUS_XL) };
+        const {
+            assert!(TYPE_CAPTION < TYPE_BODY && TYPE_BODY < TYPE_TITLE && TYPE_TITLE < TYPE_DISPLAY)
+        };
+        const { assert!(NOTCH_IDLE_HEIGHT < NOTCH_COMPACT_HEIGHT) };
+        const { assert!(NOTCH_COMPACT_HEIGHT < NOTCH_EXPANDED_HEIGHT) };
         assert!(SPACE.windows(2).all(|w| w[0] < w[1]));
     }
 }

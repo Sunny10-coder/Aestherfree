@@ -180,19 +180,19 @@ mod selftest {
 
     pub fn run() -> ExitCode {
         let mut failures = 0usize;
-        let mut results: Vec<(&str, Result<(), String>)> = Vec::new();
-
-        results.push(("config round-trip", config_round_trip()));
-        results.push(("glass presets and uniforms", glass()));
-        results.push(("search ranking", search()));
-        results.push(("real file operations", files()));
-        results.push(("search index", index()));
-        results.push(("72 widgets and scheduler", widgets()));
-        results.push(("notch state machine", notch()));
-        results.push(("vault seal/open", vault()));
-        results.push(("extension manifest rejection", extensions()));
-        results.push(("automation emergency stop", automation()));
-        results.push(("platform report", platform()));
+        let results: Vec<(&str, Result<(), String>)> = vec![
+            ("config round-trip", config_round_trip()),
+            ("glass presets and uniforms", glass()),
+            ("search ranking", search()),
+            ("real file operations", files()),
+            ("search index", index()),
+            ("72 widgets and scheduler", widgets()),
+            ("notch state machine", notch()),
+            ("vault seal/open", vault()),
+            ("extension manifest rejection", extensions()),
+            ("automation emergency stop", automation()),
+            ("platform report", platform()),
+        ];
 
         for (name, outcome) in &results {
             match outcome {

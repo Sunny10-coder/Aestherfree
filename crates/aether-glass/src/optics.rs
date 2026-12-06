@@ -158,7 +158,7 @@ pub fn adaptive_luminance(samples: &[[f32; 3]]) -> f32 {
     for (i, s) in samples.iter().enumerate() {
         let x = (i as f32 % side) - center;
         let y = (i as f32 / side).floor() - center;
-        let dist = (x * x + y * y).sqrt() / (center.max(0.5) * 1.4142);
+        let dist = (x * x + y * y).sqrt() / (center.max(0.5) * std::f32::consts::SQRT_2);
         let weight = 1.0 - dist.clamp(0.0, 1.0) * 0.6;
         let l = 0.2126 * s[0] + 0.7152 * s[1] + 0.0722 * s[2];
         weighted += l * weight;
@@ -254,7 +254,7 @@ pub fn accent_from_wallpaper(samples: &[[f32; 3]]) -> [f32; 4] {
         if score > best_score {
             best_score = score;
             let _ = h;
-            let out_sat = sat.max(0.45).min(0.95);
+            let out_sat = sat.clamp(0.45, 0.95);
             let out_val = val.clamp(0.55, 0.95);
             let (r, g, b) = hsv_to_rgb(h, out_sat, out_val);
             best = [r, g, b];

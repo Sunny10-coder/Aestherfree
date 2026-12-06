@@ -31,9 +31,9 @@ fn extend_for_windows(path: &Path, sep: char) -> PathBuf {
     if !is_absolute || s.len() < LEGACY_MAX_PATH - 12 {
         return path.to_path_buf();
     }
-    if s.starts_with(r"\\") {
+    if let Some(rest) = s.strip_prefix(r"\\") {
         // UNC: \\server\share -> \\?\UNC\server\share
-        return PathBuf::from(format!(r"\\?\UNC\{}", &s[2..]));
+        return PathBuf::from(format!(r"\\?\UNC\{rest}"));
     }
     if s.len() >= 2 && s.as_bytes()[1] == b':' {
         return PathBuf::from(format!(r"\\?\{s}"));

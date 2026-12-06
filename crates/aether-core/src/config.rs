@@ -10,47 +10,32 @@ use std::path::Path;
 
 use crate::CONFIG_VERSION;
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum ThemePreference {
+    #[default]
     System,
     Dark,
     Light,
     HighContrast,
 }
 
-impl Default for ThemePreference {
-    fn default() -> Self {
-        ThemePreference::System
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum DockEdge {
+    #[default]
     Bottom,
     Top,
     Left,
     Right,
 }
 
-impl Default for DockEdge {
-    fn default() -> Self {
-        DockEdge::Bottom
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum UpdateChannel {
+    #[default]
     Stable,
     Preview,
-}
-
-impl Default for UpdateChannel {
-    fn default() -> Self {
-        UpdateChannel::Stable
-    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -127,20 +112,15 @@ impl Default for Launcher {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum ViewMode {
+    #[default]
     Details,
     List,
     Grid,
     Miller,
     Tree,
-}
-
-impl Default for ViewMode {
-    fn default() -> Self {
-        ViewMode::Details
-    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -346,7 +326,7 @@ impl Default for Automation {
 
 /// A single automation rule as persisted. Kept intentionally simple so the engine
 /// can validate it strictly before anything executes.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct AutomationRule {
     pub name: String,
@@ -354,18 +334,6 @@ pub struct AutomationRule {
     pub trigger: String,
     pub action: String,
     pub argument: String,
-}
-
-impl Default for AutomationRule {
-    fn default() -> Self {
-        Self {
-            name: String::new(),
-            enabled: false,
-            trigger: String::new(),
-            action: String::new(),
-            argument: String::new(),
-        }
-    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

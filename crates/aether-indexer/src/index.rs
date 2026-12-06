@@ -154,7 +154,7 @@ impl Indexer {
                     }
                     let name = entry.file_name().to_string_lossy().to_string();
                     let lower = name.to_lowercase();
-                    if skips.iter().any(|s| lower == *s) {
+                    if skips.contains(&lower) {
                         continue;
                     }
                     let meta = match entry.metadata() {
@@ -172,7 +172,7 @@ impl Indexer {
                         size: if is_dir { 0 } else { meta.len() },
                         mtime: modified_unix(&meta),
                     });
-                    if is_dir && depth + 1 <= self.config.max_depth {
+                    if is_dir && depth < self.config.max_depth {
                         stack.push((path, depth + 1));
                     }
                     if batch.len() >= self.config.batch_size {
