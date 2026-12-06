@@ -75,10 +75,12 @@ crates build and test normally on the host.
 - Performance targets (memory, warm-launch latency, idle CPU): never measured.
 - `scripts/build.ps1`, `scripts/release.ps1`, `scripts/installer.iss`: written, never
   executed.
-- `.github/workflows/windows.yml`: has run on GitHub Actions. The first run failed at the
-  Clippy step on lints that are now fixed and pass locally on `x86_64-pc-windows-msvc`
-  (`cargo clippy --workspace --all-targets -- -D warnings`); the Windows test run and
-  the release/package steps have not yet been observed green.
+- `.github/workflows/windows.yml`: runs on GitHub Actions. The first run failed at the
+  Clippy step on lints that were then fixed; the run on commit `807d4d2` finished green on
+  Windows: format, clippy (`-D warnings`), `cargo test --workspace`, `aether selftest`,
+  doctor (allowed to fail), release build and packaging. The packaged artifact is
+  labelled `AETHER-x86_64-pc-windows-msvc-unsigned` / `UNSIGNED.txt`; nothing in this
+  repository is code-signed.
 - Code signing: no certificate, therefore no signed artifact and no claim of one.
 
 ## Reproduce
