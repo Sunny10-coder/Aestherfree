@@ -153,9 +153,16 @@ try {
     $guiSize = (Get-Item -LiteralPath $exe).Length
     $cliSize = (Get-Item -LiteralPath $cli).Length
     if ($guiSize -eq $cliSize) { throw 'AETHER.exe and aether-cli.exe are identical in size; suspect one file' }
+    $guiHash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+    $cliHash = (Get-FileHash -LiteralPath $cli -Algorithm SHA256).Hash
+    if ($guiHash -eq $cliHash) { throw 'AETHER.exe and aether-cli.exe have identical SHA-256 hashes; suspect one file' }
     # aether.exe must not exist: on Windows it would be the same file as AETHER.exe.
-    $collision = Get-ChildItem -LiteralPath $installDir -Filter 'aether.exe' -Force -ErrorAction SilentlyContinue
-    if ($collision) { throw "aether.exe was installed next to AETHER.exe: $($collision.FullName)" }
+    # Use a case-sensitive comparison so the legitimate AETHER.exe is not flagged.
+    $names = Get-ChildItem -LiteralPath $installDir -Force -ErrorAction SilentlyContinue |
+        ForEach-Object { $_.Name }
+    if ($names -ccontains 'aether.exe') {
+        throw "aether.exe was installed next to AETHER.exe"
+    }
 
     # ---------------------------------------------------------------- 3. shortcut
     Step 'Start Menu shortcut'

@@ -89,9 +89,19 @@ jobs:
       - name: Native window self-test
         run: cargo run -p aether-app --bin AETHER --target ${{ env.TARGET }} -- --selftest-window 20 --report selftest-window.json
 
-      - name: Show self-test report
+      - name: Validate self-test report
         shell: pwsh
-        run: Get-Content selftest-window.json
+        run: |
+          if (-not (Test-Path 'selftest-window.json')) { throw 'selftest-window.json was not produced' }
+          $json = Get-Content 'selftest-window.json' -Raw | ConvertFrom-Json
+          if (-not $json.ok) { throw "self-test reported failure: $($json | ConvertTo-Json -Depth 6 -Compress)" }
+          if (-not $json.window) { throw "no window was created: $($json.window_error)" }
+          if ([int]$json.frames -lt 20) { throw "rendered $($json.frames) of the requested 20 frames" }
+          if (-not $json.pipeline.ok) { throw "shader pipeline check failed: $($json.pipeline.detail)" }
+          if ([int]$json.pipeline.total_pixels -le 0) { throw 'the pipeline reported no target pixels' }
+          if ([int]$json.pipeline.covered_pixels -le 0) { throw 'the pipeline read back zero covered pixels' }
+          Write-Host (Get-Content 'selftest-window.json' -Raw)
+          Write-Host 'self-test report validated'
 
       # Both binaries, named explicitly so a rename can never be silently packaged
       # into the wrong file.
@@ -113,10 +123,14 @@ jobs:
           # The whole point of the rename: on Windows these two names are the same
           # file, so the console binary must not be called aether.exe.
           $names = Get-ChildItem $dir -Filter 'aether*.exe' | ForEach-Object { $_.Name }
-          if ($names -contains 'aether.exe') { throw "aether.exe must not exist: it collides with AETHER.exe" }
-          $gui = (Get-Item (Join-Path $dir 'AETHER.exe')).Length
-          $cli = (Get-Item (Join-Path $dir 'aether-cli.exe')).Length
-          if ($gui -eq $cli) { throw "AETHER.exe and aether-cli.exe are the same size; suspect one file" }
+          if ($names -ccontains 'aether.exe') { throw "aether.exe must not exist: it collides with AETHER.exe" }
+          # Size alone is not evidence: two distinct binaries can share a size. Compare
+          # SHA-256 hashes so a rename/copy mistake is caught even when sizes match.
+          $guiHash = (Get-FileHash (Join-Path $dir 'AETHER.exe') -Algorithm SHA256).Hash
+          $cliHash = (Get-FileHash (Join-Path $dir 'aether-cli.exe') -Algorithm SHA256).Hash
+          Write-Host ("    AETHER.exe     sha256 {0}" -f $guiHash)
+          Write-Host ("    aether-cli.exe sha256 {0}" -f $cliHash)
+          if ($guiHash -eq $cliHash) { throw "AETHER.exe and aether-cli.exe have identical SHA-256 hashes; suspect one file" }
 
       # The portable package is staged in its own directory so the separately
       # distributed installer can never leak into it.
@@ -143,6 +157,15 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
+          # Stage both required executables in dist/ before invoking Inno Setup, so
+          # the installer never has to fall back to a missing (and silently omitted)
+          # console tool.
+          $releaseDir = "target/$env:TARGET/release"
+          foreach ($name in @('AETHER.exe', 'aether-cli.exe')) {
+            $src = Join-Path $releaseDir $name
+            if (-not (Test-Path $src)) { throw "missing release binary for installer: $src" }
+            Copy-Item $src (Join-Path 'dist' $name) -Force
+          }
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { throw "ISCC.exe not found at $iscc" }
           & $iscc '/DMyAppVersion=0.1.0' "/O$PWD\dist" 'scripts\installer.iss'
@@ -154,6 +177,7 @@ jobs:
         run: ./scripts/smoke-test.ps1 -Setup ./dist/AETHER-Setup.exe -Frames 30 -TimeoutSeconds 180
 
       - name: Checksums and portable archive
+        if: always()
         shell: pwsh
         run: |
           function Write-Checksums([string]$directory) {
@@ -174,6 +198,7 @@ jobs:
           Copy-Item 'portable/UNSIGNED.txt' 'dist/UNSIGNED.txt' -Force
 
       - name: Portable archive (installer excluded)
+        if: always()
         shell: pwsh
         run: |
           $zip = "AETHER-portable-$env:TARGET.zip"
@@ -188,13 +213,15 @@ jobs:
           if ($entries -match 'Setup') { throw "portable archive must not contain the installer" }
 
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: AETHER-portable-${{ env.TARGET }}-unsigned
           path: AETHER-portable-${{ env.TARGET }}.zip
           retention-days: 7
-          if-no-files-found: error
+          if-no-files-found: warn
 
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: AETHER-Setup-${{ env.TARGET }}-unsigned
           path: |
@@ -202,4 +229,16 @@ jobs:
             dist/SHA256SUMS
             dist/UNSIGNED.txt
           retention-days: 7
-          if-no-files-found: error
+          if-no-files-found: warn
+
+      # Diagnostic artifacts must survive a failed smoke test so the failure can be
+      # diagnosed instead of disappearing with the runner.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: AETHER-diagnostics-${{ env.TARGET }}
+          path: |
+            selftest-window.json
+            dist/SHA256SUMS
+          retention-days: 7
+          if-no-files-found: warn

@@ -62,7 +62,7 @@ Name: "autostart"; Description: "Start AETHER in the notification area when I si
 
 [Files]
 Source: "..\dist\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\dist\{#MyAppCliName}"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "..\dist\{#MyAppCliName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\docs\*"; DestDir: "{app}\docs"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\UNSIGNED.txt"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
@@ -94,4 +94,12 @@ Filename: "{app}\{#MyAppExeName}"; Parameters: "--cleanup"; Flags: runhidden; \
     RunOnceId: "AetherCleanup"
 
 [UninstallDelete]
-Type: filesandordirs; Name: "{app}"
+; Remove only the files this installer owns; never delete the whole directory, which
+; may contain user data or files from other installers.
+Type: files; Name: "{app}\{#MyAppExeName}"
+Type: files; Name: "{app}\{#MyAppCliName}"
+Type: files; Name: "{app}\README.md"
+Type: files; Name: "{app}\UNSIGNED.txt"
+Type: files; Name: "{app}\SHA256SUMS"
+Type: filesandordirs; Name: "{app}\docs"
+Type: dirifempty; Name: "{app}"
