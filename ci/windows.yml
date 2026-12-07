@@ -59,13 +59,14 @@ jobs:
           }
           # A missing -Setup argument must fail fast instead of prompting forever.
           $output = & pwsh -NoProfile -File ./scripts/smoke-test.ps1 2>&1
+          $outputText = ($output | Out-String)
           if ($LASTEXITCODE -eq 0) {
             $problems += 1
             Write-Host '  smoke-test.ps1 accepted an empty -Setup argument'
           }
-          elseif ($output -notmatch 'No installer path was given') {
+          elseif ($outputText -notmatch 'No installer path was given') {
             $problems += 1
-            Write-Host "  smoke-test.ps1 failed without its usage message: $output"
+            Write-Host "  smoke-test.ps1 failed without its usage message: $outputText"
           }
           if ($problems -gt 0) { throw "$problems PowerShell problem(s)" }
           Write-Host 'PowerShell scripts parse, lint and reject empty arguments'
@@ -173,6 +174,7 @@ jobs:
           if (-not (Test-Path 'dist/AETHER-Setup.exe')) { throw "AETHER-Setup.exe was not produced" }
 
       - name: Installer, startup, rendering and uninstall test
+        id: smoke
         shell: pwsh
         run: ./scripts/smoke-test.ps1 -Setup ./dist/AETHER-Setup.exe -Frames 30 -TimeoutSeconds 180
 
@@ -181,26 +183,58 @@ jobs:
         shell: pwsh
         run: |
           function Write-Checksums([string]$directory) {
-            $lines = Get-ChildItem $directory -File |
-              Where-Object { $_.Name -ne 'SHA256SUMS' } |
-              ForEach-Object {
-                $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
-                "$hash  $($_.Name)"
-              }
+            if (-not (Test-Path -LiteralPath $directory)) {
+              Write-Warning "checksum directory missing, skipping: $directory"
+              return
+            }
+            $files = Get-ChildItem $directory -File -ErrorAction SilentlyContinue |
+              Where-Object { $_.Name -ne 'SHA256SUMS' }
+            if (-not $files) {
+              Write-Warning "no files to checksum in $directory"
+              return
+            }
+            $lines = $files | ForEach-Object {
+              $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+              "$hash  $($_.Name)"
+            }
             $lines | Out-File (Join-Path $directory 'SHA256SUMS') -Encoding ascii
             $lines | Out-Host
           }
           Write-Checksums 'portable'
           # The installer artifact carries its own checksum line, so the downloader can
-          # verify the archive and the setup independently.
-          $setupHash = (Get-FileHash 'dist/AETHER-Setup.exe' -Algorithm SHA256).Hash.ToLower()
-          "$setupHash  AETHER-Setup.exe" | Out-File 'dist/SHA256SUMS' -Encoding ascii
-          Copy-Item 'portable/UNSIGNED.txt' 'dist/UNSIGNED.txt' -Force
+          # verify the archive and the setup independently. Only hash it when the build
+          # actually produced it; a failed installer build must not abort this step.
+          if (Test-Path -LiteralPath 'dist/AETHER-Setup.exe') {
+            $setupHash = (Get-FileHash 'dist/AETHER-Setup.exe' -Algorithm SHA256).Hash.ToLower()
+            "$setupHash  AETHER-Setup.exe" | Out-File 'dist/SHA256SUMS' -Encoding ascii
+          }
+          else {
+            Write-Warning 'dist/AETHER-Setup.exe is missing; installer checksum skipped'
+          }
+          if (Test-Path -LiteralPath 'portable/UNSIGNED.txt') {
+            Copy-Item 'portable/UNSIGNED.txt' 'dist/UNSIGNED.txt' -Force
+          }
+          # Distinguish packages that passed the installer smoke test from those that
+          # did not, so a failed or untested build is never mistaken for a release.
+          $smokeOutcome = '${{ steps.smoke.outcome }}'
+          $status = if ($smokeOutcome -eq 'success') {
+            'VERIFIED: installer smoke test passed'
+          } else {
+            "UNVERIFIED: installer smoke test outcome=$smokeOutcome"
+          }
+          $status | Out-File 'dist/VERIFICATION.txt' -Encoding utf8 -Force
+          if (Test-Path -LiteralPath 'portable') {
+            $status | Out-File 'portable/VERIFICATION.txt' -Encoding utf8 -Force
+          }
 
       - name: Portable archive (installer excluded)
         if: always()
         shell: pwsh
         run: |
+          if (-not (Test-Path -LiteralPath 'portable')) {
+            Write-Warning 'portable directory is missing; archive skipped'
+            return
+          }
           $zip = "AETHER-portable-$env:TARGET.zip"
           Compress-Archive -Path 'portable/*' -DestinationPath $zip -Force
           Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -215,7 +249,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: AETHER-portable-${{ env.TARGET }}-unsigned
+          name: AETHER-portable-${{ env.TARGET }}-${{ steps.smoke.outcome == 'success' && 'verified' || 'unverified' }}
           path: AETHER-portable-${{ env.TARGET }}.zip
           retention-days: 7
           if-no-files-found: warn
@@ -223,11 +257,12 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: AETHER-Setup-${{ env.TARGET }}-unsigned
+          name: AETHER-Setup-${{ env.TARGET }}-${{ steps.smoke.outcome == 'success' && 'verified' || 'unverified' }}
           path: |
             dist/AETHER-Setup.exe
             dist/SHA256SUMS
             dist/UNSIGNED.txt
+            dist/VERIFICATION.txt
           retention-days: 7
           if-no-files-found: warn
 
@@ -236,9 +271,10 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: AETHER-diagnostics-${{ env.TARGET }}
+          name: AETHER-diagnostics-${{ env.TARGET }}-${{ steps.smoke.outcome == 'success' && 'verified' || 'unverified' }}
           path: |
             selftest-window.json
             dist/SHA256SUMS
+            dist/VERIFICATION.txt
           retention-days: 7
           if-no-files-found: warn
