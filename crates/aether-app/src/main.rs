@@ -27,9 +27,13 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         // No arguments opens the launcher: the binary is meant to be double-clicked.
-        // On a host without a Windows desktop it explains that instead of doing
-        // nothing visible.
-        None => run_shell(&[]),
+        // The console is detached first so a double click does not leave a black
+        // window behind the glass panel. On a host without a Windows desktop the
+        // launcher explains that instead of doing nothing visible.
+        None => {
+            aether_platform::backend::detach_console();
+            run_shell(&[])
+        }
         Some("help") | Some("--help") | Some("-h") => {
             print_help();
             ExitCode::SUCCESS

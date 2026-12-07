@@ -78,6 +78,17 @@ pub fn probe_report() -> Vec<String> {
     ));
     lines
 }
+/// Detach from the console the shell created for a console-subsystem process.
+///
+/// `aether.exe` is a console binary, so double clicking it would flash a console
+/// window. When it is started with no arguments — the double-click case — the launcher
+/// detaches immediately and the window closes with it, leaving only the glass panel.
+pub fn detach_console() {
+    unsafe {
+        let _ = windows::Win32::System::Console::FreeConsole();
+    }
+}
+
 /// Show a fatal error even though a Windows-subsystem process has no console.
 pub fn report_fatal(message: &str) {
     let body: Vec<u16> = message.encode_utf16().chain(std::iter::once(0)).collect();

@@ -1,0 +1,124 @@
+name: windows
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+  TARGET: x86_64-pc-windows-msvc
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ env.TARGET }}
+          components: rustfmt, clippy
+
+      # Registry/git only: the build output is not worth caching and would keep
+      # consuming storage between runs.
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-${{ env.TARGET }}-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --target ${{ env.TARGET }} -- -D warnings
+
+      - name: Unit tests
+        run: cargo test --workspace --target ${{ env.TARGET }}
+
+      - name: Self-test
+        run: cargo run -p aether-app --bin aether --target ${{ env.TARGET }} -- selftest
+
+      - name: Doctor (informational; hardware varies on CI runners)
+        run: cargo run -p aether-app --bin aether --target ${{ env.TARGET }} -- doctor
+        continue-on-error: true
+
+      # Native startup and first-frame rendering, through the real window and the
+      # five-pass shader pipeline. This is the same code path a double click uses.
+      - name: Native window self-test
+        run: cargo run -p aether-app --bin AETHER --target ${{ env.TARGET }} -- --selftest-window 20 --report selftest-window.json
+
+      - name: Show self-test report
+        shell: pwsh
+        run: Get-Content selftest-window.json
+
+      - name: Release build
+        run: cargo build -p aether-app --bins --release --target ${{ env.TARGET }}
+
+      - name: Assemble portable package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item "target/$env:TARGET/release/AETHER.exe" dist/AETHER.exe
+          Copy-Item "target/$env:TARGET/release/aether.exe" dist/aether.exe
+          Copy-Item README.md dist/
+          Copy-Item docs dist/docs -Recurse
+          "UNSIGNED: no Authenticode certificate is configured for this workflow." |
+            Out-File dist/UNSIGNED.txt -Encoding utf8
+
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found at $iscc" }
+          & $iscc '/DMyAppVersion=0.1.0' '/Odist' 'scripts\installer.iss'
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with $LASTEXITCODE" }
+          if (-not (Test-Path dist/AETHER-Setup.exe)) { throw "AETHER-Setup.exe was not produced" }
+
+      - name: Installer, startup, rendering and uninstall test
+        shell: pwsh
+        run: ./scripts/smoke-test.ps1 -Setup dist/AETHER-Setup.exe -Frames 30
+
+      - name: Checksums
+        shell: pwsh
+        run: |
+          $lines = Get-ChildItem dist -File |
+            Where-Object { $_.Name -ne 'SHA256SUMS' } |
+            ForEach-Object {
+              $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+              "$hash  $($_.Name)"
+            }
+          $lines | Out-File dist/SHA256SUMS -Encoding ascii
+          $lines | Out-Host
+
+      - name: Portable package
+        shell: pwsh
+        run: |
+          Compress-Archive -Path dist/* -DestinationPath "AETHER-portable-$env:TARGET.zip" -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AETHER-portable-${{ env.TARGET }}-unsigned
+          path: AETHER-portable-${{ env.TARGET }}.zip
+          retention-days: 7
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AETHER-Setup-${{ env.TARGET }}-unsigned
+          path: |
+            dist/AETHER-Setup.exe
+            dist/SHA256SUMS
+            dist/UNSIGNED.txt
+          retention-days: 7
+          if-no-files-found: error

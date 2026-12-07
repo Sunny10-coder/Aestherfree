@@ -45,6 +45,9 @@ pub fn run_window_selftest(frames: u32, _report: Option<PathBuf>) -> Result<i32,
     ))
 }
 
+/// No console to detach from off Windows.
+pub fn detach_console() {}
+
 /// No message box outside Windows; print to stderr instead.
 pub fn report_fatal(message: &str) {
     eprintln!("{message}");
