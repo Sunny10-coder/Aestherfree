@@ -6,22 +6,37 @@ Two environments matter, and they prove different things.
 
 GitHub Actions, `windows-latest`, target `x86_64-pc-windows-msvc`. Green run:
 
-| Commit | Result | Steps that ran |
+| Commit | Result | What the job did |
 |---|---|---|
-| `5a96714` | **success** | `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `aether-cli selftest`, `aether-cli doctor` (informational), release build, packaging, artifact upload |
+| `5a96714` | success | format, clippy, 272 tests, `aether-cli selftest` 11/11, doctor, release build, packaging, artifact upload |
+| `884cecc` | success | same steps on the documented run |
+| `3cb66ab` | **failed at the release-build step** | format ✔, clippy ✔, `cargo test --workspace` **285 passed, 0 failed**, `selftest` **11/11**, doctor ✔, then `cargo build --bin aether` failed with `no bin target named 'aether'` |
 
-That run is the first time any Windows code in this repository was executed. It covers
-the whole workspace compiling and linking with MSVC, the 272 unit tests, the 11
-cross-crate self-test checks, and the release binary being produced and uploaded.
+Job `146444427845` (commit `3cb66ab`) is the most informative run: every Rust check
+passed on `x86_64-pc-windows-msvc`, including the 285 tests and the 11 self-test checks
+that were added for the CPU blur kernel, the 208-byte constant buffer, the quality tiers
+and the host ports. It then stopped because the *committed* workflow still asks cargo for
+the old binary name:
 
-The workflow that ran there is the previous, narrower pipeline. The expanded pipeline
-(installer build, silent install, shortcut and autostart assertions, GUI and tray
-startup, first-frame rendering, silent uninstall) is written and committed at
-`ci/windows.yml`. GitHub rejects updates to `.github/workflows/` with the token
-available to this repository (`refusing to allow a Personal Access Token to create or
-update workflow ... without 'workflow' scope`), and the GitHub integration returned
-403 for the same path. So those steps are **not executed yet** — see `ci/README.md`
-for the one command that enables them.
+```
+error: no bin target named `aether` in `aether-app` package
+```
+
+That reference only exists in `.github/workflows/windows.yml`, which this repository's
+token cannot change. The rename to `aether-cli.exe` is required (Windows file names are
+case-insensitive, so `aether.exe` and `AETHER.exe` are the same path), so the default
+branch stays red until the workflow is replaced. The replacement is committed at
+`ci/windows.yml`, and `ci/README.md` has the one command that installs it. A push that
+touches `.github/workflows/` is rejected with:
+
+```
+refusing to allow a Personal Access Token to create or update workflow
+`.github/workflows/windows.yml` without `workflow` scope
+```
+
+So the installer build, silent install, shortcut/autostart assertions, GUI and tray
+startup, first-frame rendering and uninstall steps are **written and reviewed but not
+executed** — they cannot run before the workflow file can be replaced.
 
 ## Local host (Linux)
 
@@ -33,16 +48,23 @@ cargo fmt --all -- --check                                        clean
 cargo clippy --workspace --all-targets -- -D warnings              clean
 cargo clippy -p aether-platform --all-targets \
       --target x86_64-pc-windows-msvc -- -D warnings               clean
-cargo test --workspace                                            272 passed, 0 failed
+cargo test --workspace                                            287 passed, 0 failed
+                                                                 (30 suites)
 cargo run -p aether-app --bin aether-cli -- selftest               11 checks, 0 failed
 ```
+
+Windows clippy for `aether-app` and `aether-services` cannot run on this host (the
+SQLite build script wants MSVC), which is exactly why the Windows job matters: job
+`146444427845` ran `cargo clippy --workspace --all-targets -- -D warnings` for the
+Windows target and passed.
 
 `cargo clippy --target x86_64-pc-windows-msvc` is not a link step, but it does compile
 the whole Windows backend — window procedure, tray, capture, shaders, installer-facing
 code paths — so a Windows-only compile error cannot reach CI.
 
-Per suite: core 29, glass 23, search 42, files 37, indexer 12, apps 13, sysinfo 15,
-widgets 16, ui 28, automation 11, extensions 17, security 13, services 8, platform 15.
+Per suite on this host: core 29, glass 27, search 42, files 37, indexer 12, apps 13,
+sysinfo 15, widgets 16, ui 28, automation 11, extensions 17, security 13, services 12,
+platform 15. The Windows run totals 285 because two platform tests are host-only.
 
 ## Cross-crate self-test
 
@@ -70,7 +92,8 @@ reveal/mode uniforms.
 
 ## What is proven, precisely
 
-- The workspace builds for Windows with `-D warnings`, and every unit test passes there.
+- The workspace builds for Windows with `-D warnings`, and every unit test passes there
+  (285 on `x86_64-pc-windows-msvc`, job `146444427845`).
 - The launcher, tray, capture, shader and installer-support code compile and link into
   the shipped binary.
 - The service facade (`aether-services`) opens a real data root, copies and hashes
@@ -79,7 +102,10 @@ reveal/mode uniforms.
 
 ## What is not proven
 
-- **That the launcher window appears and draws on a real desktop.** The expanded CI
+- **That the launcher window appears and draws on a real desktop.** Nothing has run
+  `AETHER.exe` itself yet.
+- **The new five-pass details**: the blur kernel maths, quality tiers and uniform
+  sanitisation are unit tested, but the compiled HLSL has still never executed on a GPU. The expanded CI
   pipeline contains exactly that test (`AETHER.exe --selftest-window`, which creates the
   composition window, renders frames and reads pixels back from the five-pass
   pipeline), but it cannot run until the workflow file can be updated.
