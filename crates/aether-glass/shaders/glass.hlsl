@@ -37,7 +37,12 @@ cbuffer GlassConstants : register(b0)
     float  g_mode;              // 0 refraction, 1 acrylic, 2 opaque
     float  g_rimWidth;          // lit rim width in physical px
     float  g_reflection;        // reflected band strength 0..1
-    float  g_pad;
+    float  g_blurPairs;         // symmetric tap pairs in g_blurWeights
+    float  g_blurSigma;         // sigma the weights were built for
+    float  g_blurQuality;       // 0 low, 1 balanced, 2 high
+    float  g_blurPad;           // keeps the weight vectors 16-byte aligned
+    float4 g_blurWeights;       // w0 (centre), w1..w3 (pairs)
+    float4 g_blurWeightsHi;     // w4..w7
 };
 
 Texture2D    BackdropTex  : register(t0);
@@ -102,20 +107,36 @@ float4 PS_Downsample(VSOut i) : SV_TARGET
 }
 
 // Separable gaussian. g_passDir selects the axis; callers run both directions.
+//
+// The weights are a normalised kernel computed on the CPU (aether_glass::optics), so
+// there is no exp() per tap and no per-pixel division by the weight sum: the kernel
+// totals exactly 1. g_blurPairs decides how many symmetric taps are spent, which is
+// what the quality tiers change.
 float4 PS_Blur(VSOut i) : SV_TARGET
 {
-    float sigma = max(g_blurRadius, 0.001f) * 0.32f;
     float2 texel = g_invBackdropSize * g_passDir;
-    float3 acc = 0;
-    float wsum = 0;
+    float w[8] = {
+        g_blurWeights.x, g_blurWeights.y, g_blurWeights.z, g_blurWeights.w,
+        g_blurWeightsHi.x, g_blurWeightsHi.y, g_blurWeightsHi.z, g_blurWeightsHi.w
+    };
+    // Defensive: a zero sigma or no pairs means "no blur", not "sample garbage".
+    if (g_blurSigma <= 0.0f || g_blurPairs < 1.0f)
+        return float4(BackdropTex.SampleLevel(LinearClamp, i.uv, 0).rgb, 1.0f);
+    // The tier caps the taps so a stale buffer cannot make an integrated GPU do the
+    // work of a discrete one.
+    int tier = clamp((int)g_blurQuality, 0, 2);
+    int pairs = min(clamp((int)g_blurPairs, 0, 7), tier == 0 ? 3 : (tier == 1 ? 5 : 7));
+    float3 acc = BackdropTex.SampleLevel(LinearClamp, i.uv, 0).rgb * w[0];
     [unroll]
-    for (int k = -10; k <= 10; ++k)
+    for (int k = 1; k <= 7; ++k)
     {
-        float w = exp(-(k * k) / (2.0f * sigma * sigma));
-        acc += BackdropTex.SampleLevel(LinearClamp, i.uv + texel * k, 0).rgb * w;
-        wsum += w;
+        if (k > pairs)
+            break;
+        float2 delta = texel * k;
+        acc += BackdropTex.SampleLevel(LinearClamp, saturate(i.uv + delta), 0).rgb * w[k];
+        acc += BackdropTex.SampleLevel(LinearClamp, saturate(i.uv - delta), 0).rgb * w[k];
     }
-    return float4(acc / max(wsum, 1e-5f), 1.0f);
+    return float4(acc, 1.0f);
 }
 
 // Per-pixel refraction UV offset. Blue bends slightly further than red, which is
@@ -208,8 +229,9 @@ float4 PS_Composite(VSOut i) : SV_TARGET
     color += g_highlight.rgb * (topBand * g_reflection * 0.10f + upperWash);
 
     // Edge-based light bending: a thin bright line just inside the border.
+    // NB: smoothstep(e0 > e1) is undefined in HLSL, so the falloff is spelled out.
     float border = smoothstep(0.0f, g_rimWidth, abs(sd))
-                 * smoothstep(g_rimWidth * 2.0f, 0.0f, abs(sd));
+                 * (1.0f - smoothstep(0.0f, g_rimWidth * 2.0f, abs(sd)));
     color += g_highlight.rgb * border * g_highlight.a * 0.25f;
 
     // Contact shadow: darken the innermost pixels slightly where the surface meets

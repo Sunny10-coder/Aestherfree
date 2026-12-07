@@ -24,6 +24,8 @@ Legend:
 | HLSL: `VS_Fullscreen`, `PS_Downsample`, `PS_Blur`, `PS_Displacement`, `PS_Composite`, `PS_Shadow` | `aether-glass/shaders/*.hlsl` | Entry points and constant-buffer layout tested; **never compiled by D3DCompile here** |
 | D3D11 device (hardware → 11_0/10_1 → WARP) + DXGI composition swap chain + DirectComposition | `aether-platform::win::device` | CI-compiled |
 | Runtime shader compilation and the five-pass pipeline (downsample → blur H → blur V → displacement → composite) | `aether-platform::win::glass` | CI-compiled; offscreen pixel check implemented but not yet run |
+| CPU-computed normalised gaussian blur kernel, quality tiers (7/11/15 taps), uniform sanitisation | `aether-glass::optics` | Unit tested (kernel sums to 1, tap caps, NaN repair) |
+| Reusable host ports (files, vault, index, automation, extensions) and a bounded event log | `aether-services::ports` | Unit tested with substituted fakes |
 | Desktop capture (DXGI Desktop Duplication, GPU-only, no readback), panel-region UV mapping, access-loss recovery, self-capture exclusion | `aether-platform::win::backdrop`, `SetWindowDisplayAffinity` | Type-checked; duplication is unavailable in a CI session, so the acrylic fallback is what runs |
 | Text rendering (Direct2D + DirectWrite over the glass back buffer, greyscale antialiasing) | `aether-platform::win::text` | Type-checked; single-line runs only (no wrapping, no glyph atlas, no rich text) |
 | Window creation, message loop, timer pacing, DPI and display-change handling, device-loss rebuild, spring reveal | `aether-platform::win::window` | CI-compiled; **never executed** |

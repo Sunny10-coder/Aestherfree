@@ -25,6 +25,12 @@ use aether_indexer::{FileRow, IndexStore};
 use aether_security::{Vault, VaultParams};
 use aether_widgets::Scheduler;
 
+mod ports;
+
+pub use ports::{
+    AutomationPort, EventLog, ExtensionPort, FilePort, Host, IndexPort, ServiceEvent, VaultPort,
+};
+
 /// Anything a service call can fail with, with the failing stage named.
 #[derive(Debug)]
 pub enum ServiceError {
@@ -64,6 +70,10 @@ pub struct RuleImport {
 }
 
 /// The host service facade.
+///
+/// `Clone` is cheap (a path plus the parsed configuration) and lets `Host` hand each
+/// capability its own handle instead of forcing shared mutable state.
+#[derive(Clone)]
 pub struct Services {
     root: PathBuf,
     config_path: PathBuf,

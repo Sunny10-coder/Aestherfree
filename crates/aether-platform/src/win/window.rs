@@ -747,7 +747,16 @@ impl Launcher {
         )
         .with_backdrop_region(offset, scale)
         .with_reveal(self.reveal.value)
-        .with_mode(mode);
+        // Fewer blur taps on a software device: the pass count is identical, only the
+        // per-pass fetch count changes, so the look stays the same and the cost does not.
+        .with_quality(aether_glass::optics::Quality::for_hardware(
+            self.gpu.hardware,
+            !self.gpu.hardware, // hardware == false is the WARP rasteriser
+        ))
+        .with_mode(mode)
+        // Repair any non-finite value before it reaches the constant buffer: one NaN
+        // turns the whole pane black with no diagnostic.
+        .sanitize();
         self.glass
             .render(&self.gpu.context, &backdrop, &self.rtv, &uniforms)?;
 

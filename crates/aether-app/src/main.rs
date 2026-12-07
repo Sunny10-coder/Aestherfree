@@ -306,11 +306,12 @@ mod selftest {
         }
         let material = material_for_id("frosted");
         let uniforms = GlassUniforms::from_material(&material, [1920, 1080], 1.5, 0.4, 0.7);
-        // 10 float4 registers: the five-pass pipeline needs a blur axis, a backdrop
-        // region, reveal progress and the render mode in the same buffer.
-        if std::mem::size_of::<GlassUniforms>() != 160 {
+        // 13 float4 registers: the five-pass pipeline needs a blur axis, a backdrop
+        // region, reveal progress, the render mode and the precomputed blur kernel in
+        // the same buffer.
+        if std::mem::size_of::<GlassUniforms>() != 208 {
             return Err(format!(
-                "constant buffer is {} bytes, expected 160",
+                "constant buffer is {} bytes, expected 208",
                 std::mem::size_of::<GlassUniforms>()
             ));
         }
@@ -330,6 +331,35 @@ mod selftest {
         }
         if (region.reveal - 0.4).abs() > 1e-6 || (region.mode - 1.0).abs() > 1e-6 {
             return Err("reveal/mode uniforms were not applied".into());
+        }
+        // The blur kernel is built on the CPU and must be normalised, or the pane
+        // darkens as the radius grows.
+        for quality in aether_glass::optics::Quality::ALL {
+            let kernel = quality.kernel(uniforms.blur_radius);
+            if (kernel.total() - 1.0).abs() > 1e-5 {
+                return Err(format!(
+                    "{} kernel sums to {}",
+                    quality.label(),
+                    kernel.total()
+                ));
+            }
+            let scaled = uniforms.with_quality(quality);
+            if scaled.blur_quality != quality.index() as f32
+                || scaled.blur_pairs != quality.pairs() as f32
+            {
+                return Err(format!(
+                    "{} was not applied to the uniforms",
+                    quality.label()
+                ));
+            }
+        }
+        // Non-finite input must be repaired, not uploaded.
+        let mut broken = uniforms;
+        broken.radius = f32::NAN;
+        broken.opacity = 12.0;
+        let repaired = broken.sanitize();
+        if !repaired.radius.is_finite() || repaired.opacity > 1.0 {
+            return Err("sanitize did not repair the uniforms".into());
         }
         let missing = aether_glass::hlsl::validate();
         if !missing.is_empty() {

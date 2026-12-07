@@ -11,7 +11,7 @@ use crate::material::GlassMaterial;
 /// GPU constant buffer shared with `shaders/glass.hlsl`.
 ///
 /// Field order and padding must match the HLSL `cbuffer GlassConstants`. The struct
-/// is 144 bytes (9 * 16-byte registers), which is what `size_of` asserts below.
+/// is 208 bytes (13 * 16-byte registers), which is what `size_of` asserts below.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GlassUniforms {
@@ -39,6 +39,10 @@ pub struct GlassUniforms {
     pub opacity: f32,
     /// Blur radius in physical pixels.
     pub blur_radius: f32,
+    /// Explicit padding: HLSL will not let the `float4 g_corners` straddle a 16-byte
+    /// boundary, so it inserts four bytes here. Without this field every uniform from
+    /// `corners` onwards would be uploaded four bytes out of place.
+    pub _pad_corners: f32,
     /// Per-corner radii: top-left, top-right, bottom-right, bottom-left.
     pub corners: [f32; 4],
     /// x: contact shadow alpha, y: contact spread, z: ambient alpha, w: ambient blur.
@@ -61,11 +65,153 @@ pub struct GlassUniforms {
     pub rim_width: f32,
     /// Strength of the reflected band across the top of the pane, 0..=1.
     pub reflection: f32,
-    pub _pad: f32,
+    /// Number of symmetric tap pairs in use (0..=7).
+    pub blur_pairs: f32,
+    /// Gaussian sigma in pixels the weights were built for.
+    pub blur_sigma: f32,
+    /// Quality tier: 0 low, 1 balanced, 2 high.
+    pub blur_quality: f32,
+    /// Packing float; keeps the two weight vectors on 16-byte boundaries.
+    pub blur_pad: f32,
+    /// Normalised weights `w0..w3`: `w0` is the centre tap, `w1..` the pairs.
+    pub blur_weights: [f32; 4],
+    /// Normalised weights `w4..w7`.
+    pub blur_weights_hi: [f32; 4],
 }
 
-const _: () = assert!(std::mem::size_of::<GlassUniforms>() == 160);
+const _: () = assert!(std::mem::size_of::<GlassUniforms>() == 208);
 const _: () = assert!(std::mem::size_of::<GlassUniforms>() % 16 == 0);
+
+/// Highest number of symmetric tap pairs the constant buffer can carry.
+pub const MAX_BLUR_PAIRS: u32 = 7;
+
+/// One separable gaussian kernel, ready to upload.
+///
+/// `weights[0]` is the centre tap and `weights[1..=pairs]` are the symmetric pairs, so
+/// the full kernel is `weights[0] + 2 * weights[1..=pairs]`. The sum is exactly 1, which
+/// is what lets the shader skip its old per-pixel division by the weight sum.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BlurKernel {
+    pub pairs: u32,
+    pub sigma: f32,
+    pub weights: [f32; 8],
+}
+
+impl BlurKernel {
+    /// Sum of the whole symmetric kernel; 1.0 when normalised.
+    pub fn total(&self) -> f32 {
+        let mut total = self.weights[0];
+        for weight in &self.weights[1..=self.pairs as usize] {
+            total += 2.0 * weight;
+        }
+        total
+    }
+}
+
+/// Normalised discrete gaussian over `pairs` symmetric taps.
+///
+/// Cheaper hardware gets fewer pairs (fewer texture fetches) and the sigma is capped at
+/// 0.9 pairs so the kernel never truncates so hard that the blur turns into a box.
+pub fn gaussian_kernel(sigma: f32, pairs: u32) -> BlurKernel {
+    let pairs = pairs.clamp(1, MAX_BLUR_PAIRS);
+    let sigma = if sigma.is_finite() {
+        sigma.clamp(0.5, pairs as f32 * 0.9)
+    } else {
+        1.0
+    };
+    let mut raw = [0.0f32; 8];
+    let mut total = 0.0f32;
+    for (k, slot) in raw.iter_mut().enumerate().take(pairs as usize + 1) {
+        let kf = k as f32;
+        let value = (-(kf * kf) / (2.0 * sigma * sigma)).exp();
+        *slot = value;
+        total += if k == 0 { value } else { 2.0 * value };
+    }
+    let mut weights = [0.0f32; 8];
+    if total > 0.0 {
+        for k in 0..=pairs as usize {
+            weights[k] = raw[k] / total;
+        }
+    }
+    BlurKernel {
+        pairs,
+        sigma,
+        weights,
+    }
+}
+
+/// How much of the GPU budget the glass is allowed to use.
+///
+/// The pass count never changes; only the number of taps inside the two blur passes, so
+/// a low tier is a straight reduction in texture fetches rather than a different look.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Quality {
+    /// 3 pairs (7 taps): integrated GPUs, WARP, remote sessions.
+    Low,
+    /// 5 pairs (11 taps): the default.
+    Balanced,
+    /// 7 pairs (15 taps): discrete GPUs.
+    High,
+}
+
+impl Quality {
+    pub const ALL: [Quality; 3] = [Quality::Low, Quality::Balanced, Quality::High];
+
+    pub const fn pairs(self) -> u32 {
+        match self {
+            Quality::Low => 3,
+            Quality::Balanced => 5,
+            Quality::High => 7,
+        }
+    }
+
+    pub const fn index(self) -> u32 {
+        match self {
+            Quality::Low => 0,
+            Quality::Balanced => 1,
+            Quality::High => 2,
+        }
+    }
+
+    pub const fn from_index(index: u32) -> Quality {
+        match index {
+            0 => Quality::Low,
+            2 => Quality::High,
+            _ => Quality::Balanced,
+        }
+    }
+
+    /// Pick a tier from what the device actually is.
+    pub const fn for_hardware(hardware: bool, software: bool) -> Quality {
+        if software {
+            Quality::Low
+        } else if hardware {
+            Quality::High
+        } else {
+            Quality::Balanced
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Quality::Low => "low (7 taps)",
+            Quality::Balanced => "balanced (11 taps)",
+            Quality::High => "high (15 taps)",
+        }
+    }
+
+    /// Kernel for a blur radius expressed in physical pixels.
+    pub fn kernel(self, blur_radius_px: f32) -> BlurKernel {
+        let radius = if blur_radius_px.is_finite() {
+            blur_radius_px.clamp(0.0, 256.0)
+        } else {
+            0.0
+        };
+        // 0.32 * radius keeps the visible extent close to the authored blur radius at
+        // the balanced tier; the cap in gaussian_kernel stops the tail from clipping.
+        gaussian_kernel(radius * 0.32, self.pairs())
+    }
+}
 
 impl GlassUniforms {
     /// Build the constant buffer for a material at a physical pixel size.
@@ -80,6 +226,8 @@ impl GlassUniforms {
         let h = backdrop_px[1].max(1) as f32;
         let scale = dpi_scale.clamp(0.5, 4.0);
         let r = material.corner_radius * scale;
+        let blur_px = material.blur_radius * scale;
+        let kernel = Quality::Balanced.kernel(blur_px);
         Self {
             tint: material.tint,
             highlight: [1.0, 1.0, 1.0, material.highlight],
@@ -92,7 +240,8 @@ impl GlassUniforms {
             time,
             luminance,
             opacity: material.opacity,
-            blur_radius: material.blur_radius * scale,
+            blur_radius: blur_px,
+            _pad_corners: 0.0,
             corners: [r, r, r, r],
             shadow: [
                 material.shadow * 0.35,
@@ -109,7 +258,22 @@ impl GlassUniforms {
             mode: 0.0,
             rim_width: 1.5 * scale,
             reflection: material.highlight * 0.6,
-            _pad: 0.0,
+            blur_pairs: kernel.pairs as f32,
+            blur_sigma: kernel.sigma,
+            blur_quality: Quality::Balanced.index() as f32,
+            blur_pad: 0.0,
+            blur_weights: [
+                kernel.weights[0],
+                kernel.weights[1],
+                kernel.weights[2],
+                kernel.weights[3],
+            ],
+            blur_weights_hi: [
+                kernel.weights[4],
+                kernel.weights[5],
+                kernel.weights[6],
+                kernel.weights[7],
+            ],
         }
     }
 
@@ -133,6 +297,102 @@ impl GlassUniforms {
     /// Spring-driven appear progress, clamped to 0..=1.
     pub fn with_reveal(mut self, reveal: f32) -> Self {
         self.reveal = reveal.clamp(0.0, 1.0);
+        self
+    }
+
+    /// Recompute the blur kernel for a quality tier from the current blur radius.
+    ///
+    /// Cheap hardware gets fewer, wider taps; that keeps the pass count identical while
+    /// cutting the per-pixel texture fetches, which is what actually costs time.
+    pub fn with_quality(mut self, quality: Quality) -> Self {
+        self.apply_kernel(quality.kernel(self.blur_radius));
+        self.blur_quality = quality.index() as f32;
+        self
+    }
+
+    /// Install a kernel that was computed elsewhere (used by tests and the self-test).
+    pub fn with_blur_kernel(mut self, kernel: BlurKernel) -> Self {
+        self.apply_kernel(kernel);
+        self
+    }
+
+    fn apply_kernel(&mut self, kernel: BlurKernel) {
+        self.blur_weights = [
+            kernel.weights[0],
+            kernel.weights[1],
+            kernel.weights[2],
+            kernel.weights[3],
+        ];
+        self.blur_weights_hi = [
+            kernel.weights[4],
+            kernel.weights[5],
+            kernel.weights[6],
+            kernel.weights[7],
+        ];
+        self.blur_pairs = kernel.pairs as f32;
+        self.blur_sigma = kernel.sigma;
+    }
+
+    /// Clamp every field into its documented range and replace `NaN`/infinity.
+    ///
+    /// Shader input can come from a broken capture (zero-sized backdrop), a DPI change
+    /// mid-frame or a material file edited by hand. A single `NaN` in the constant
+    /// buffer makes the whole pane render black, so the values are repaired before they
+    /// are uploaded rather than trusted.
+    pub fn sanitize(mut self) -> Self {
+        fn finite(value: f32, fallback: f32) -> f32 {
+            if value.is_finite() {
+                value
+            } else {
+                fallback
+            }
+        }
+        let clamp = |value: f32, low: f32, high: f32, fallback: f32| {
+            finite(value, fallback).clamp(low, high)
+        };
+
+        self.tint = self.tint.map(|v| clamp(v, 0.0, 1.0, 0.5));
+        self.highlight = self.highlight.map(|v| clamp(v, 0.0, 1.0, 0.5));
+        self.inv_backdrop_size = [
+            clamp(self.inv_backdrop_size[0], 0.0, 1.0, 0.0),
+            clamp(self.inv_backdrop_size[1], 0.0, 1.0, 0.0),
+        ];
+        self.radius = clamp(self.radius, 0.0, 4096.0, 16.0);
+        self.corners = self.corners.map(|v| clamp(v, 0.0, 4096.0, self.radius));
+        self.refraction = clamp(self.refraction, 0.0, 1.0, 0.0);
+        self.thickness = clamp(self.thickness, 0.0, 64.0, 1.0);
+        self.dispersion = clamp(self.dispersion, 0.0, 1.0, 0.0);
+        self.saturation = clamp(self.saturation, 0.0, 2.0, 1.0);
+        self.time = finite(self.time, 0.0);
+        self.luminance = clamp(self.luminance, 0.0, 1.0, 0.5);
+        self.opacity = clamp(self.opacity, 0.0, 1.0, 1.0);
+        self.blur_radius = clamp(self.blur_radius, 0.0, 256.0, 0.0);
+        self.shadow = self.shadow.map(|v| clamp(v, 0.0, 256.0, 0.0));
+        self.pass_dir = [
+            clamp(self.pass_dir[0], -1.0, 1.0, 0.0),
+            clamp(self.pass_dir[1], -1.0, 1.0, 0.0),
+        ];
+        self.uv_offset = [
+            clamp(self.uv_offset[0], 0.0, 1.0, 0.0),
+            clamp(self.uv_offset[1], 0.0, 1.0, 0.0),
+        ];
+        self.uv_scale = [
+            clamp(self.uv_scale[0], 1e-4, 1.0, 1.0),
+            clamp(self.uv_scale[1], 1e-4, 1.0, 1.0),
+        ];
+        self.reveal = clamp(self.reveal, 0.0, 1.0, 1.0);
+        self.adaptive = clamp(self.adaptive, 0.0, 1.0, 1.0);
+        self.dpi_scale = clamp(self.dpi_scale, 0.5, 4.0, 1.0);
+        self.mode = clamp(self.mode.round(), 0.0, 2.0, 0.0);
+        self.rim_width = clamp(self.rim_width, 0.0, 8.0, 1.0);
+        self.reflection = clamp(self.reflection, 0.0, 1.0, 0.0);
+
+        // A malformed kernel (hand-built uniforms) would darken the pane, so it is
+        // rebuilt from whatever quality tier the buffer claims.
+        let quality = Quality::from_index(self.blur_quality as u32);
+        let kernel = quality.kernel(self.blur_radius);
+        self.apply_kernel(kernel);
+        self.blur_quality = quality.index() as f32;
         self
     }
 
@@ -402,7 +662,7 @@ mod tests {
 
     #[test]
     fn uniforms_are_gpu_register_aligned() {
-        assert_eq!(std::mem::size_of::<GlassUniforms>(), 160);
+        assert_eq!(std::mem::size_of::<GlassUniforms>(), 208);
         assert_eq!(std::mem::size_of::<GlassUniforms>() % 16, 0);
         assert_eq!(std::mem::align_of::<GlassUniforms>(), 4);
     }
@@ -527,6 +787,113 @@ mod tests {
             let (r2, g2, b2) = hsv_to_rgb(h, s, v);
             assert!((r - r2).abs() < 1e-3 && (g - g2).abs() < 1e-3 && (b - b2).abs() < 1e-3);
         }
+    }
+
+    #[test]
+    fn gaussian_kernel_is_normalised_and_symmetric() {
+        for quality in Quality::ALL {
+            for radius in [0.0, 1.0, 6.0, 24.0, 96.0, 400.0] {
+                let kernel = quality.kernel(radius);
+                assert_eq!(kernel.pairs, quality.pairs());
+                assert!(
+                    (kernel.total() - 1.0).abs() < 1e-5,
+                    "{} radius {radius}: kernel sums to {}",
+                    quality.label(),
+                    kernel.total()
+                );
+                // Centre is the heaviest tap and the tail is monotonically lighter.
+                assert!(kernel.weights[0] > 0.0);
+                for k in 2..=kernel.pairs as usize {
+                    assert!(
+                        kernel.weights[k] <= kernel.weights[k - 1] + 1e-6,
+                        "weights must decrease: {:?}",
+                        kernel.weights
+                    );
+                }
+                // Unused taps stay zero so a stale buffer cannot add energy.
+                for weight in &kernel.weights[kernel.pairs as usize + 1..] {
+                    assert_eq!(*weight, 0.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn kernel_sigma_is_bounded_by_the_tap_count() {
+        let kernel = gaussian_kernel(1000.0, 3);
+        assert!(kernel.sigma <= 3.0 * 0.9 + 1e-6, "sigma={}", kernel.sigma);
+        let kernel = gaussian_kernel(0.0, 5);
+        assert!(kernel.sigma >= 0.5 - 1e-6, "sigma={}", kernel.sigma);
+        // Out-of-range tap counts are clamped, never panicking.
+        assert_eq!(gaussian_kernel(2.0, 0).pairs, 1);
+        assert_eq!(gaussian_kernel(2.0, 99).pairs, MAX_BLUR_PAIRS);
+        assert!(gaussian_kernel(f32::NAN, 4).sigma.is_finite());
+    }
+
+    #[test]
+    fn quality_tiers_trade_taps_for_fidelity() {
+        let low = Quality::Low.kernel(24.0);
+        let high = Quality::High.kernel(24.0);
+        assert!(low.pairs < high.pairs);
+        // Fewer taps means less work per pixel.
+        assert!(2 * low.pairs + 1 < 2 * high.pairs + 1);
+        assert_eq!(Quality::from_index(0), Quality::Low);
+        assert_eq!(Quality::from_index(2), Quality::High);
+        assert_eq!(Quality::from_index(99), Quality::Balanced);
+        assert_eq!(Quality::for_hardware(true, false), Quality::High);
+        assert_eq!(Quality::for_hardware(false, true), Quality::Low);
+        assert_eq!(Quality::for_hardware(false, false), Quality::Balanced);
+        // The chosen tier reaches the constant buffer.
+        let m = Preset::LiquidGlass.material();
+        let u =
+            GlassUniforms::from_material(&m, [800, 600], 1.0, 0.0, 0.5).with_quality(Quality::Low);
+        assert_eq!(u.blur_quality, 0.0);
+        assert_eq!(u.blur_pairs, 3.0);
+        assert!(
+            (u.blur_weights[0] + 2.0 * (u.blur_weights[1] + u.blur_weights[2] + u.blur_weights[3])
+                - 1.0)
+                .abs()
+                < 1e-5
+        );
+    }
+
+    #[test]
+    fn sanitize_repairs_shader_input() {
+        let m = Preset::LiquidGlass.material();
+        let mut u = GlassUniforms::from_material(&m, [800, 600], 1.0, 0.0, 0.5);
+        u.radius = f32::NAN;
+        u.opacity = 7.0;
+        u.mode = 9.0;
+        u.blur_radius = f32::INFINITY;
+        u.uv_scale = [0.0, f32::NAN];
+        u.tint = [f32::NAN, 2.0, -1.0, 0.5];
+        u.dpi_scale = 0.0;
+        u.time = f32::NAN;
+        let repaired = u.sanitize();
+        assert!(repaired.radius.is_finite() && repaired.radius > 0.0);
+        assert_eq!(repaired.opacity, 1.0);
+        assert_eq!(repaired.mode, 2.0);
+        assert!(repaired.blur_radius.is_finite());
+        assert!(repaired.uv_scale[0] > 0.0 && repaired.uv_scale[1] <= 1.0);
+        assert!(repaired.tint.iter().all(|v| (0.0..=1.0).contains(v)));
+        assert_eq!(repaired.dpi_scale, 0.5);
+        assert_eq!(repaired.time, 0.0);
+        assert!(
+            (repaired.blur_weights[0]
+                + 2.0
+                    * (repaired.blur_weights[1]
+                        + repaired.blur_weights[2]
+                        + repaired.blur_weights[3]
+                        + repaired.blur_weights_hi[0])
+                - 1.0)
+                .abs()
+                < 1e-5
+        );
+        // Sanitising a valid buffer changes nothing that matters.
+        let clean = GlassUniforms::from_material(&m, [800, 600], 1.0, 0.0, 0.5);
+        let again = clean.sanitize();
+        assert_eq!(again.blur_pairs, clean.blur_pairs);
+        assert!((again.opacity - clean.opacity).abs() < 1e-6);
     }
 
     #[test]
