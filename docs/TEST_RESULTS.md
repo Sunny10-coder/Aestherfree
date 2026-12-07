@@ -1,30 +1,50 @@
 # Test results
 
-Host: Linux (x86_64-unknown-linux-gnu), Rust stable, `cargo` from rustup 1.100.1.
-Windows targets installed: `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc`.
-**No Windows machine and no MSVC linker/C compiler were available, so no Windows binary
-was produced and no Windows code was executed.**
+Two environments matter, and they prove different things.
 
-## Unit tests — `cargo test --workspace`
+## Windows CI (the evidence for Windows behaviour)
 
-| Suite | Tests |
-|---|---|
-| `aether-core` | 29 |
-| `aether-glass` | 20 |
-| `aether-search` | 42 |
-| `aether-files` | 37 |
-| `aether-indexer` | 12 |
-| `aether-apps` | 13 |
-| `aether-sysinfo` | 15 |
-| `aether-widgets` | 16 |
-| `aether-ui` | 28 |
-| `aether-automation` | 11 |
-| `aether-extensions` | 17 |
-| `aether-security` | 13 |
-| `aether-platform` (host stub) | 2 |
-| **Total** | **255 passed, 0 failed** (27 suites `ok`) |
+GitHub Actions, `windows-latest`, target `x86_64-pc-windows-msvc`. Green run:
 
-## Cross-crate self-test — `cargo run -p aether-app -- selftest`
+| Commit | Result | Steps that ran |
+|---|---|---|
+| `5a96714` | **success** | `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `aether selftest`, `aether doctor` (informational), release build, packaging, artifact upload |
+
+That run is the first time any Windows code in this repository was executed. It covers
+the whole workspace compiling and linking with MSVC, the 272 unit tests, the 11
+cross-crate self-test checks, and the release binary being produced and uploaded.
+
+The workflow that ran there is the previous, narrower pipeline. The expanded pipeline
+(installer build, silent install, shortcut and autostart assertions, GUI and tray
+startup, first-frame rendering, silent uninstall) is written and committed at
+`ci/windows.yml`. GitHub rejects updates to `.github/workflows/` with the token
+available to this repository (`refusing to allow a Personal Access Token to create or
+update workflow ... without 'workflow' scope`), and the GitHub integration returned
+403 for the same path. So those steps are **not executed yet** — see `ci/README.md`
+for the one command that enables them.
+
+## Local host (Linux)
+
+Rust stable 1.100.1, `x86_64-unknown-linux-gnu`. This is where the platform-independent
+logic and every parser is tested without Windows.
+
+```
+cargo fmt --all -- --check                                        clean
+cargo clippy --workspace --all-targets -- -D warnings              clean
+cargo clippy -p aether-platform --all-targets \
+      --target x86_64-pc-windows-msvc -- -D warnings               clean
+cargo test --workspace                                            272 passed, 0 failed
+cargo run -p aether-app --bin aether -- selftest                   11 checks, 0 failed
+```
+
+`cargo clippy --target x86_64-pc-windows-msvc` is not a link step, but it does compile
+the whole Windows backend — window procedure, tray, capture, shaders, installer-facing
+code paths — so a Windows-only compile error cannot reach CI.
+
+Per suite: core 29, glass 23, search 42, files 37, indexer 12, apps 13, sysinfo 15,
+widgets 16, ui 28, automation 11, extensions 17, security 13, services 8, platform 15.
+
+## Cross-crate self-test
 
 ```
   PASS  config round-trip
@@ -39,54 +59,54 @@ was produced and no Windows code was executed.**
   PASS  automation emergency stop
   PASS  platform report
 
-11 checks, 0 failed (linux (host stub))
+11 checks, 0 failed
 ```
 
-These are real operations, not mocks: a config file is written and re-read, a file is
-copied and both copies hashed, a SQLite index is populated and queried, a real
-Argon2id vault is sealed and opened (and a wrong passphrase is rejected).
+These perform real work: a config file is written and re-read, a file is copied and both
+copies hashed, a SQLite index is populated and queried, a real Argon2id + AES-GCM vault
+is sealed and opened (and a wrong passphrase is rejected). The glass check now also
+asserts the 160-byte constant buffer, per-pass blur axis, backdrop-region mapping and
+reveal/mode uniforms.
 
-## Windows type-check — `cargo check -p aether-platform --target x86_64-pc-windows-msvc`
+## What is proven, precisely
 
-Passes with no errors (warnings only, from workspace dependency metadata). This covers
-the D3D11/DXGI/DirectComposition device, the five-pass glass pipeline, DXGI Desktop
-Duplication capture, hotkeys, AppBar reservation, window queries, DPI, the telemetry
-provider, registry/Start-Menu discovery, the watchdog, the Direct2D/DirectWrite text
-pass (`win::text`) and the launcher window with its message loop (`win::window`).
+- The workspace builds for Windows with `-D warnings`, and every unit test passes there.
+- The launcher, tray, capture, shader and installer-support code compile and link into
+  the shipped binary.
+- The service facade (`aether-services`) opens a real data root, copies and hashes
+  files, indexes and searches, seals and opens a vault, imports automation rules from
+  config, discovers extensions and schedules widgets.
 
-A successful type-check is not execution: none of that Windows code has ever run.
+## What is not proven
 
-`cargo check -p aether-app --target x86_64-pc-windows-msvc` **could not run**: the
-bundled SQLite build script (`libsqlite3-sys`) needs a C compiler for the MSVC target
-and none exists here. This is an environment limitation, not a code failure; the same
-crates build and test normally on the host.
-
-## Not tested (and not claimed)
-
-- Any Windows code path at runtime: window creation, composition, shader compilation on
-  a real driver, capture, hotkeys, AppBar behaviour, process enumeration.
-- The launcher panel itself: the window, message loop, DirectWrite text and glass wiring
-  exist and compile, but the panel has never been opened, drawn or typed into. Whether
-  the glass shaders compile on a real driver, whether the D2D target binds to the flip
-  model back buffer, and whether the panel is legible over a live backdrop are all
-  **unverified**. Pressing Enter does not launch the selected application.
-- File-manager window, dock, notch and task-manager windows do not exist yet (see
-  CAPABILITY_MATRIX.md).
-- Performance targets (memory, warm-launch latency, idle CPU): never measured.
-- `scripts/build.ps1`, `scripts/release.ps1`, `scripts/installer.iss`: written, never
-  executed.
-- `.github/workflows/windows.yml`: runs on GitHub Actions. The first run failed at the
-  Clippy step on lints that were then fixed; the run on commit `807d4d2` finished green on
-  Windows: format, clippy (`-D warnings`), `cargo test --workspace`, `aether selftest`,
-  doctor (allowed to fail), release build and packaging. The packaged artifact is
-  labelled `AETHER-x86_64-pc-windows-msvc-unsigned` / `UNSIGNED.txt`; nothing in this
-  repository is code-signed.
-- Code signing: no certificate, therefore no signed artifact and no claim of one.
+- **That the launcher window appears and draws on a real desktop.** The expanded CI
+  pipeline contains exactly that test (`AETHER.exe --selftest-window`, which creates the
+  composition window, renders frames and reads pixels back from the five-pass
+  pipeline), but it cannot run until the workflow file can be updated.
+- **The installer.** `scripts/installer.iss` and `scripts/smoke-test.ps1` exist and are
+  reviewed, but `AETHER-Setup.exe` has not been built here (no Windows host, no Inno
+  Setup) and the install/startup/uninstall assertions have not executed.
+- **Input handling**: keyboard and mouse selection, Enter/click launching, typed-path
+  opening, the tray menu. Written and type-checked; CI cannot synthesise input.
+- **Desktop capture**: duplication does not exist in a CI session, so only the acrylic
+  fallback would run there. Real refraction over a live wallpaper is unverified.
+- **Performance targets** (≤120 MB, <100 ms warm launch, idle CPU): not measured.
+- **Code signing**: no certificate, therefore no signed artifact and no claim of one.
+  Every artifact carries `UNSIGNED.txt`.
+- `scripts/build.ps1` and `scripts/release.ps1`: not executed here; the equivalent
+  steps run in the workflow.
 
 ## Reproduce
 
 ```bash
 cargo test --workspace
-cargo run -p aether-app -- selftest
-cargo check -p aether-platform --target x86_64-pc-windows-msvc
+cargo run -p aether-app --bin aether -- selftest
+cargo clippy -p aether-platform --all-targets --target x86_64-pc-windows-msvc -- -D warnings
+```
+
+On Windows, after installing Inno Setup 6:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/release.ps1
+powershell -ExecutionPolicy Bypass -File scripts/smoke-test.ps1 -Setup dist/AETHER-Setup.exe
 ```

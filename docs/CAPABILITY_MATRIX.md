@@ -4,9 +4,13 @@ Legend:
 
 - **Tested** — implemented and covered by unit tests that ran on the development host (Linux)
   and/or by the Windows CI job.
-- **CI-executed** — Windows-only code that the Windows CI job actually runs: the
-  installer smoke test starts the GUI, renders frames through the shader pipeline and
-  uninstalls. See `docs/TEST_RESULTS.md` for the recorded run.
+- **CI-compiled** — Windows-only code that the Windows CI job compiles, links and
+  unit-tests on `windows-latest` (green run recorded in `docs/TEST_RESULTS.md`), but does
+  not exercise interactively.
+- **CI-executed** — code the CI job actually runs at runtime. Today this is limited to the
+  console path: `aether selftest` and `doctor`. The window/frame/installer test exists in
+  `ci/windows.yml` but needs a token with the `workflow` scope before GitHub will accept
+  the workflow file.
 - **Type-checked** — Windows-only code that compiles for `x86_64-pc-windows-msvc` but has
   not been executed by a test.
 - **Not implemented** — no code, or a stub that reports the gap.
@@ -17,18 +21,18 @@ Legend:
 | Config: versioned JSON, migration, atomic save | `aether-core::config` | Tested (29 tests in crate) |
 | Design tokens, 12 glass quality tiers | `aether-core::tokens`, `aether-glass::material` | Tested |
 | Glass optical model: Fresnel, refraction, dispersion, adaptive tint, sanitizer, fallback choice | `aether-glass::optics` | Tested |
-| HLSL: `VS_Fullscreen`, `PS_Downsample`, `PS_Blur`, `PS_Displacement`, `PS_Composite`, `PS_Shadow` | `aether-glass/shaders/*.hlsl` | CI-executed: compiled at runtime and run offscreen by the window self-test |
-| D3D11 device (hardware → 11_0/10_1 → WARP) + DXGI composition swap chain + DirectComposition | `aether-platform::win::device` | CI-executed (WARP path), visuals type-checked |
-| Runtime shader compilation and the five-pass pipeline (downsample → blur H → blur V → displacement → composite) | `aether-platform::win::glass` | CI-executed; offscreen check counts covered pixels |
+| HLSL: `VS_Fullscreen`, `PS_Downsample`, `PS_Blur`, `PS_Displacement`, `PS_Composite`, `PS_Shadow` | `aether-glass/shaders/*.hlsl` | Entry points and constant-buffer layout tested; **never compiled by D3DCompile here** |
+| D3D11 device (hardware → 11_0/10_1 → WARP) + DXGI composition swap chain + DirectComposition | `aether-platform::win::device` | CI-compiled |
+| Runtime shader compilation and the five-pass pipeline (downsample → blur H → blur V → displacement → composite) | `aether-platform::win::glass` | CI-compiled; offscreen pixel check implemented but not yet run |
 | Desktop capture (DXGI Desktop Duplication, GPU-only, no readback), panel-region UV mapping, access-loss recovery, self-capture exclusion | `aether-platform::win::backdrop`, `SetWindowDisplayAffinity` | Type-checked; duplication is unavailable in a CI session, so the acrylic fallback is what runs |
 | Text rendering (Direct2D + DirectWrite over the glass back buffer, greyscale antialiasing) | `aether-platform::win::text` | Type-checked; single-line runs only (no wrapping, no glyph atlas, no rich text) |
-| Window creation, message loop, timer pacing, DPI and display-change handling, device-loss rebuild, spring reveal | `aether-platform::win::window` | CI-executed (window created, frames presented) |
+| Window creation, message loop, timer pacing, DPI and display-change handling, device-loss rebuild, spring reveal | `aether-platform::win::window` | CI-compiled; **never executed** |
 | Hotkey: configurable chord, `Ctrl+Alt+Space` fallback, reported label | `win::window`, `hotkey` grammar | Grammar tested (host); registration type-checked |
 | Keyboard and mouse selection, Enter/click launching, typed-path opening, rescan | `win::window`, `win::actions` | Type-checked (input cannot be synthesised in CI) |
 | Tray icon, context menu, diagnostics/log folder, quit | `win::tray` | Type-checked |
 | Persistent diagnostics (`aether.log`, `diagnostics.txt`), redacted | `aether-platform::diagnostics` | Tested (3 tests) |
 | Launcher: ranking engine, sigils, calculator, units/currency | `aether-search` | Tested (42 tests) |
-| Launcher panel (glass surface, query field, ranked rows, selection) | `aether-platform::win::window` | CI-executed: window created and frames presented |
+| Launcher panel (glass surface, query field, ranked rows, selection) | `aether-platform::win::window` | CI-compiled; **never executed** |
 | File index: SQLite schema, incremental walker, prune, ranked search | `aether-indexer` | Tested (12 tests) |
 | File operations: copy/move/delete, cancel, conflict policy, batch rename rollback, recycler, SHA-256, dir sync plan | `aether-files` | Tested (37 tests) |
 | File manager window, Quick Look, drop zone, disk analyzer | — | **Not implemented** (engine only) |
@@ -52,11 +56,12 @@ Legend:
 | Extension marketplace client | — | **Not implemented** |
 | Vault (AES-256-GCM + Argon2id), archive guards, secret store | `aether-security` | Tested (13 tests) |
 | Clipboard history / secret detection | classification only | Partial |
-| Installer (`AETHER-Setup.exe`): per-user install, shortcuts, `--startup` autostart, `--cleanup` uninstall | `scripts/installer.iss` (Inno Setup) | CI-executed: built, silently installed, verified, uninstalled |
-| Portable package (`AETHER-portable-*.zip`) | `.github/workflows/windows.yml` | CI-executed |
+| Installer (`AETHER-Setup.exe`): per-user install, shortcuts, `--startup` autostart, `--cleanup` uninstall | `scripts/installer.iss` (Inno Setup) | Script + smoke test written; **never built or executed** (needs the CI workflow update) |
+| Portable package | `.github/workflows/windows.yml` | Artifact produced by the current CI job (retention is the default 90 days until the new workflow lands) |
 | Reusable host facade for files, vault, index, automation, extensions, widgets | `aether-services` | Tested (8 tests) |
 | Code signing | — | **Blocked** (no certificate); artifacts are labelled unsigned |
-| CI for Windows build, installer, startup, first frame, uninstall | `.github/workflows/windows.yml` | Runs on every push to `main`; result recorded in `docs/TEST_RESULTS.md` |
+| CI for Windows build, tests, selftest | `.github/workflows/windows.yml` | Green on `5a96714` |
+| CI for installer, startup, first frame, uninstall | `ci/windows.yml` | Written; blocked on `workflow` token scope (`ci/README.md`) |
 | SBOM + checksums | `scripts/release.ps1`, CI | CI writes `SHA256SUMS`; the SBOM script is local-only |
 
 ## Performance targets

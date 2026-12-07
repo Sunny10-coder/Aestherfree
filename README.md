@@ -10,9 +10,11 @@ bundled browser, no telemetry.
 > the keyboard or mouse, press Enter to open the app, file or folder. It has a tray
 > icon, a configurable global hotkey, persisted diagnostics, a five-pass D3D11 glass
 > pipeline with desktop-duplication refraction, hardware→WARP fallback and device-loss
-> recovery. Windows CI builds the portable package **and** `AETHER-Setup.exe`, then
-> installs it silently, starts the GUI, renders real frames through the shader
-> pipeline, and uninstalls it. What is still missing is listed in
+> recovery. Windows CI compiles the workspace with `-D warnings`, runs every test and
+> the self-test, and uploads the release binary. The expanded pipeline that also builds
+> `AETHER-Setup.exe`, installs it silently, renders frames and uninstalls is committed
+> at `ci/windows.yml`; enabling it needs a token with the `workflow` scope (see
+> [ci/README.md](ci/README.md)). What is still missing is listed in
 > [docs/CAPABILITY_MATRIX.md](docs/CAPABILITY_MATRIX.md); what was actually executed is
 > in [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md).
 
