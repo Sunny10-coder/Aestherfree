@@ -25,7 +25,42 @@ pub fn installed_store_packages_supported() -> bool {
 
 /// The launcher window needs a Windows desktop; there is nothing to open here.
 pub fn run_launcher() -> Result<i32, String> {
-    Err("the AETHER launcher window needs Windows (DirectComposition + Direct3D 11)".into())
+    run_launcher_with(crate::LaunchOptions::default())
+}
+
+/// Same contract as the Windows launcher: report why it cannot start rather than
+/// pretending to have opened a window.
+pub fn run_launcher_with(options: crate::LaunchOptions) -> Result<i32, String> {
+    Err(format!(
+        "the AETHER launcher needs Windows (DirectComposition + Direct3D 11); this host is {}, mode: {}",
+        crate::target_triple(),
+        options.describe()
+    ))
+}
+
+/// No composition surface exists off Windows, so there is no frame to render.
+pub fn run_window_selftest(frames: u32, _report: Option<PathBuf>) -> Result<i32, String> {
+    Err(format!(
+        "the native window self-test needs Windows; it would have rendered {frames} frames"
+    ))
+}
+
+/// No message box outside Windows; print to stderr instead.
+pub fn report_fatal(message: &str) {
+    eprintln!("{message}");
+}
+
+pub fn report_info(message: &str) {
+    println!("{message}");
+}
+
+/// Nothing to restore on a host without a desktop, but the contract is the same, so
+/// the CLI and the GUI binary behave identically when scripted.
+pub fn cleanup() -> Result<(), String> {
+    let root = crate::data_root();
+    let watchdog = Watchdog::new(&root);
+    watchdog.disarm();
+    Ok(())
 }
 
 /// Diagnostics for `aether doctor` on a non-Windows host.
@@ -161,6 +196,19 @@ mod tests {
         assert!(!provider.capabilities().is_available(Capability::Memory));
         assert!(!has_native_desktop());
         assert!(discover_installed().is_empty());
+    }
+
+    #[test]
+    fn launcher_reports_the_missing_platform_instead_of_pretending() {
+        let error = run_launcher().unwrap_err();
+        assert!(error.contains("Windows"));
+        let error = run_launcher_with(crate::LaunchOptions {
+            software: true,
+            ..Default::default()
+        })
+        .unwrap_err();
+        assert!(error.contains("software rendering forced"));
+        assert!(run_window_selftest(30, None).is_err());
     }
 
     #[test]

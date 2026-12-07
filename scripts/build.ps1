@@ -34,24 +34,27 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "tests failed" }
     }
 
-    $cargoArgs = @('build', '-p', 'aether-app', '--bin', 'aether', '--target', $Target)
+    # Two binaries: the graphical launcher (AETHER.exe, Windows subsystem) and the
+    # console tool (aether.exe) used by scripts, CI and the uninstaller.
+    $cargoArgs = @('build', '-p', 'aether-app', '--bins', '--target', $Target)
     if ($Release) { $cargoArgs += '--release' }
     Write-Host "==> cargo $($cargoArgs -join ' ')"
     & cargo @cargoArgs
     if ($LASTEXITCODE -ne 0) { throw "build failed" }
 
     $outDir = if ($Release) { 'release' } else { 'debug' }
-    $src = Join-Path $root "target\$Target\$outDir\aether.exe"
-    if (-not (Test-Path $src)) { throw "expected binary missing: $src" }
-
     $dist = Join-Path $root 'dist'
     New-Item -ItemType Directory -Force -Path $dist | Out-Null
-    Copy-Item $src (Join-Path $dist 'AETHER.exe') -Force
 
-    $exe = Join-Path $dist 'AETHER.exe'
-    $size = (Get-Item $exe).Length
-    $hash = (Get-FileHash $exe -Algorithm SHA256).Hash
-    Write-Host ("==> {0}  {1:N0} bytes  sha256 {2}" -f $exe, $size, $hash)
+    foreach ($name in @('AETHER.exe', 'aether.exe')) {
+        $src = Join-Path $root "target\$Target\$outDir\$name"
+        if (-not (Test-Path $src)) { throw "expected binary missing: $src" }
+        Copy-Item $src (Join-Path $dist $name) -Force
+        $exe = Join-Path $dist $name
+        $size = (Get-Item $exe).Length
+        $hash = (Get-FileHash $exe -Algorithm SHA256).Hash
+        Write-Host ("==> {0}  {1:N0} bytes  sha256 {2}" -f $exe, $size, $hash)
+    }
     Write-Host "    (unsigned: no Authenticode signature was applied)"
 }
 finally {

@@ -28,6 +28,9 @@ pub enum CaptureStatus {
     Unavailable(String),
 }
 
+/// Size of the captured desktop, in pixels.
+const DXGI_ERROR_ACCESS_LOST: u32 = 0x887A_0022;
+
 pub struct DesktopCapture {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
@@ -36,6 +39,13 @@ pub struct DesktopCapture {
     srv: Option<ID3D11ShaderResourceView>,
     pub status: CaptureStatus,
     pub frames: u64,
+    /// Desktop size the duplication surface covers.
+    pub desktop: (u32, u32),
+    /// Panel rectangle on the desktop: (x, y, width, height) in physical pixels.
+    region: (i32, i32, u32, u32),
+    /// Set when the OS took the duplication away (display change, lock screen,
+    /// session switch). The caller resets capture on the next frame.
+    pub lost: bool,
 }
 
 impl DesktopCapture {
@@ -48,9 +58,33 @@ impl DesktopCapture {
             srv: None,
             status: CaptureStatus::Unavailable("not initialised".into()),
             frames: 0,
+            desktop: (0, 0),
+            region: (0, 0, 0, 0),
+            lost: false,
         };
         capture.try_init();
         capture
+    }
+
+    /// Tell the capture which desktop rectangle the panel occupies, so the glass
+    /// shader refracts the pixels that are actually behind it.
+    pub fn set_region(&mut self, x: i32, y: i32, width: u32, height: u32) {
+        self.region = (x, y, width.max(1), height.max(1));
+    }
+
+    /// Panel rectangle as (`uv_offset`, `uv_scale`) in the captured desktop.
+    pub fn uv_region(&self) -> ([f32; 2], [f32; 2]) {
+        if self.desktop.0 == 0 || self.desktop.1 == 0 {
+            return ([0.0, 0.0], [1.0, 1.0]);
+        }
+        let (dw, dh) = (self.desktop.0 as f32, self.desktop.1 as f32);
+        let (x, y, w, h) = self.region;
+        let offset = [
+            (x as f32 / dw).clamp(0.0, 1.0),
+            (y as f32 / dh).clamp(0.0, 1.0),
+        ];
+        let scale = [(w as f32 / dw).min(1.0), (h as f32 / dh).min(1.0)];
+        (offset, scale)
     }
 
     fn try_init(&mut self) {
@@ -140,6 +174,8 @@ impl DesktopCapture {
         self.duplication = Some(duplication);
         self.texture = Some(texture);
         self.srv = Some(srv);
+        self.desktop = (width, height);
+        self.lost = false;
         self.status = CaptureStatus::Active {
             width,
             height,
@@ -164,8 +200,14 @@ impl DesktopCapture {
         let mut resource: Option<IDXGIResource> = None;
         match unsafe { duplication.AcquireNextFrame(0, &mut info, &mut resource) } {
             Ok(()) => {}
-            Err(_) => {
-                // No new frame yet; not an error. The GPU keeps the previous texture.
+            Err(error) => {
+                // DXGI_ERROR_ACCESS_LOST means the duplication was invalidated (UAC
+                // prompt, lock screen, display mode change). Recreating it is the
+                // documented recovery; the frame is simply skipped meanwhile.
+                if error.code().0 as u32 == DXGI_ERROR_ACCESS_LOST {
+                    self.lost = true;
+                }
+                // No new frame yet is not an error: the GPU keeps its last texture.
                 return false;
             }
         }
@@ -194,6 +236,27 @@ impl DesktopCapture {
         self.duplication = None;
         self.texture = None;
         self.srv = None;
+        self.lost = false;
         self.try_init();
+    }
+
+    /// Rebuild against a new D3D11 device (after DXGI device loss).
+    pub fn rebind(&mut self, device: &ID3D11Device, context: &ID3D11DeviceContext) {
+        self.device = device.clone();
+        self.context = context.clone();
+        self.reset();
+    }
+
+    /// Release the CPU-side duplication handle while the panel is hidden; the last
+    /// captured texture stays resident so the next frame still has a backdrop.
+    pub fn pause(&mut self) {
+        self.duplication = None;
+    }
+
+    /// Resume after `pause`, rebuilding duplication if it was released.
+    pub fn resume(&mut self) {
+        if self.duplication.is_none() || self.lost {
+            self.reset();
+        }
     }
 }

@@ -11,7 +11,7 @@ use crate::material::GlassMaterial;
 /// GPU constant buffer shared with `shaders/glass.hlsl`.
 ///
 /// Field order and padding must match the HLSL `cbuffer GlassConstants`. The struct
-/// is 112 bytes (7 * 16-byte registers), which is what `size_of` asserts below.
+/// is 144 bytes (9 * 16-byte registers), which is what `size_of` asserts below.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GlassUniforms {
@@ -43,10 +43,28 @@ pub struct GlassUniforms {
     pub corners: [f32; 4],
     /// x: contact shadow alpha, y: contact spread, z: ambient alpha, w: ambient blur.
     pub shadow: [f32; 4],
+    /// Blur tap axis for the current pass: (1, 0) horizontal, (0, 1) vertical.
+    pub pass_dir: [f32; 2],
+    /// Screen-space UV of the panel's top-left corner inside the captured desktop.
+    pub uv_offset: [f32; 2],
+    /// Panel size as a fraction of the captured desktop.
+    pub uv_scale: [f32; 2],
+    /// Spring-driven appear progress, 0..=1.
+    pub reveal: f32,
+    /// How strongly the surface compensates for low-contrast backdrops, 0..=1.
+    pub adaptive: f32,
+    /// Window DPI scale, so the shader can keep rim widths physically consistent.
+    pub dpi_scale: f32,
+    /// 0 = refraction, 1 = acrylic, 2 = opaque. Matches `GlassMode`.
+    pub mode: f32,
+    /// Width of the lit rim in physical pixels.
+    pub rim_width: f32,
+    /// Strength of the reflected band across the top of the pane, 0..=1.
+    pub reflection: f32,
     pub _pad: f32,
 }
 
-const _: () = assert!(std::mem::size_of::<GlassUniforms>() == 112);
+const _: () = assert!(std::mem::size_of::<GlassUniforms>() == 160);
 const _: () = assert!(std::mem::size_of::<GlassUniforms>() % 16 == 0);
 
 impl GlassUniforms {
@@ -82,8 +100,50 @@ impl GlassUniforms {
                 material.shadow * 0.5,
                 18.0 * scale,
             ],
+            pass_dir: [0.0, 0.0],
+            uv_offset: [0.0, 0.0],
+            uv_scale: [1.0, 1.0],
+            reveal: 1.0,
+            adaptive: 1.0,
+            dpi_scale: scale,
+            mode: 0.0,
+            rim_width: 1.5 * scale,
+            reflection: material.highlight * 0.6,
             _pad: 0.0,
         }
+    }
+
+    /// Set the blur tap axis for one separable pass.
+    pub fn with_pass_dir(mut self, direction: [f32; 2]) -> Self {
+        self.pass_dir = direction;
+        self
+    }
+
+    /// Map panel-local UVs onto the captured desktop region.
+    ///
+    /// `offset` is the panel's top-left corner as a fraction of the captured desktop
+    /// and `scale` its size, so the glass refracts the pixels actually behind it
+    /// rather than the whole screen squeezed into the panel.
+    pub fn with_backdrop_region(mut self, offset: [f32; 2], scale: [f32; 2]) -> Self {
+        self.uv_offset = offset;
+        self.uv_scale = [scale[0].max(1e-4), scale[1].max(1e-4)];
+        self
+    }
+
+    /// Spring-driven appear progress, clamped to 0..=1.
+    pub fn with_reveal(mut self, reveal: f32) -> Self {
+        self.reveal = reveal.clamp(0.0, 1.0);
+        self
+    }
+
+    /// Rendering path: 0 refraction, 1 acrylic, 2 opaque.
+    pub fn with_mode(mut self, mode: GlassMode) -> Self {
+        self.mode = match mode {
+            GlassMode::Refraction => 0.0,
+            GlassMode::Acrylic => 1.0,
+            GlassMode::Opaque => 2.0,
+        };
+        self
     }
 }
 
@@ -342,8 +402,26 @@ mod tests {
 
     #[test]
     fn uniforms_are_gpu_register_aligned() {
-        assert_eq!(std::mem::size_of::<GlassUniforms>(), 112);
+        assert_eq!(std::mem::size_of::<GlassUniforms>(), 160);
+        assert_eq!(std::mem::size_of::<GlassUniforms>() % 16, 0);
         assert_eq!(std::mem::align_of::<GlassUniforms>(), 4);
+    }
+
+    #[test]
+    fn pass_region_reveal_and_mode_are_buildable() {
+        let m = Preset::LiquidGlass.material();
+        let u = GlassUniforms::from_material(&m, [800, 600], 1.25, 1.0, 0.4)
+            .with_pass_dir([1.0, 0.0])
+            .with_backdrop_region([0.25, 0.1], [0.5, 0.4])
+            .with_reveal(1.7)
+            .with_mode(GlassMode::Acrylic);
+        assert_eq!(u.pass_dir, [1.0, 0.0]);
+        assert_eq!(u.uv_offset, [0.25, 0.1]);
+        assert_eq!(u.uv_scale, [0.5, 0.4]);
+        assert_eq!(u.reveal, 1.0, "reveal is clamped");
+        assert_eq!(u.mode, 1.0);
+        assert_eq!(u.dpi_scale, 1.25);
+        assert_eq!(u.with_mode(GlassMode::Opaque).mode, 2.0);
     }
 
     #[test]

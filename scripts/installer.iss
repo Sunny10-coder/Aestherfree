@@ -1,6 +1,20 @@
 ; Inno Setup script for AETHER.
-; Build with: iscc.exe /DMyAppVersion=0.1.0 scripts\installer.iss
-; Requires dist\AETHER.exe (produced by scripts\release.ps1).
+;
+; Build with:
+;   iscc.exe /DMyAppVersion=0.1.0 /Odist scripts\installer.iss
+; Requires dist\AETHER.exe and dist\aether.exe (produced by scripts\build.ps1).
+;
+; Behaviour that matters:
+;   * installs per user by default ({autopf} resolves to %LOCALAPPDATA%\Programs when
+;     not elevated), so no administrator prompt and no UAC in CI;
+;   * the Start Menu shortcut and optional desktop shortcut launch AETHER.exe with no
+;     arguments, which opens the launcher;
+;   * the optional autostart entry passes --startup, so sign-in starts the app in the
+;     notification area instead of stealing focus with a panel;
+;   * uninstall stops the running app, runs AETHER.exe --cleanup to restore the desktop
+;     work area and disarm the crash watchdog, and removes the autostart value.
+;
+; Signing is NOT performed here and the wizard never claims the build is signed.
 
 #ifndef MyAppVersion
   #define MyAppVersion "0.1.0"
@@ -9,14 +23,18 @@
 #define MyAppName "AETHER"
 #define MyAppPublisher "AETHER"
 #define MyAppExeName "AETHER.exe"
+#define MyAppCliName "aether.exe"
 
 [Setup]
 AppId={{6F1C2F8E-2A63-4C9B-9F0E-5F1B3D2A7C41}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
+AppVerName={#MyAppName} {#MyAppVersion} (unsigned)
 AppPublisher={#MyAppPublisher}
+VersionInfoVersion={#MyAppVersion}
 DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
+UninstallDisplayName={#MyAppName} {#MyAppVersion}
 UninstallDisplayIcon={app}\{#MyAppExeName}
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -25,38 +43,53 @@ OutputBaseFilename=AETHER-Setup
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
-; Unsigned build: do not claim a signature anywhere in the wizard.
 DisableDirPage=no
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
+; Let the uninstaller replace a running binary, then restart nothing.
+CloseApplications=yes
+RestartApplications=no
+AllowNoIcons=yes
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
-Name: "autostart"; Description: "Start AETHER when I sign in"; GroupDescription: "Startup:"; Flags: unchecked
-Name: "replace_taskbar"; Description: "Use the AETHER dock as an AppBar (reversible)"; GroupDescription: "Desktop:"; Flags: unchecked
+Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"; Flags: unchecked
+Name: "autostart"; Description: "Start AETHER in the notification area when I sign in"; GroupDescription: "Startup:"; Flags: unchecked
 
 [Files]
 Source: "..\dist\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\dist\{#MyAppCliName}"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\docs\*"; DestDir: "{app}\docs"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\UNSIGNED.txt"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "..\dist\SHA256SUMS"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 
 [Icons]
-Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
+; Shortcuts pass no arguments: launching AETHER shows the launcher panel.
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; \
+    Comment: "AETHER desktop shell"
+Name: "{group}\AETHER diagnostics"; Filename: "{app}\docs\TEST_RESULTS.md"; \
+    Comment: "What this build verifies and what it does not"
 Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; \
+    Tasks: desktopicon
 
 [Registry]
+; Sign-in start uses --startup so the app lives in the tray instead of opening a panel.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; \
-    ValueName: "AETHER"; ValueData: """{app}\{#MyAppExeName}"""; Flags: uninsdeletevalue; \
-    Tasks: autostart
+    ValueName: "AETHER"; ValueData: """{app}\{#MyAppExeName}"" --startup"; \
+    Flags: uninsdeletevalue; Tasks: autostart
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Parameters: "doctor"; Description: "Run the environment check"; \
-    Flags: postinstall shellexec nowait skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Description: "Open AETHER now"; \
+    Flags: postinstall nowait skipifsilent
 
 [UninstallRun]
-; The watchdog restores the desktop work area on next start if the shell was killed,
-; so uninstalling never leaves a reserved strip of screen behind.
-Filename: "{app}\{#MyAppExeName}"; Parameters: "doctor"; Flags: runhidden; RunOnceId: "AetherDoctor"
+; Restore the desktop work area and disarm the crash watchdog before files go away.
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--cleanup"; Flags: runhidden; \
+    RunOnceId: "AetherCleanup"
+
+[UninstallDelete]
+Type: filesandordirs; Name: "{app}"

@@ -12,6 +12,7 @@ aether-glass.workspace = true
 aether-search.workspace = true
 aether-apps.workspace = true
 aether-sysinfo.workspace = true
+serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.58"

@@ -16,6 +16,7 @@ use aether_apps::AppSource;
 use aether_core::AetherConfig;
 use aether_files::{hash_file, ConflictPolicy, FileOps};
 use aether_indexer::{FileRow, IndexStore};
+use aether_platform::LaunchOptions;
 use aether_search::{Candidate, Ranker};
 use aether_security::{Vault, VaultParams};
 use aether_sysinfo::TelemetryProvider;
@@ -25,7 +26,11 @@ use aether_widgets::Scheduler;
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        None | Some("help") | Some("--help") | Some("-h") => {
+        // No arguments opens the launcher: the binary is meant to be double-clicked.
+        // On a host without a Windows desktop it explains that instead of doing
+        // nothing visible.
+        None => run_shell(&[]),
+        Some("help") | Some("--help") | Some("-h") => {
             print_help();
             ExitCode::SUCCESS
         }
@@ -46,7 +51,10 @@ fn main() -> ExitCode {
             doctor();
             ExitCode::SUCCESS
         }
-        Some("run") => run_shell(),
+        Some("run") => run_shell(&args[1..]),
+        Some("window-selftest") | Some("selftest-window") => window_selftest(&args[1..]),
+        Some("--selftest-window") | Some("--selftest") => window_selftest(&args),
+        Some("cleanup") | Some("--cleanup") => cleanup(),
         Some(other) => {
             eprintln!("unknown command: {other}\n");
             print_help();
@@ -67,6 +75,9 @@ fn print_help() {
            doctor        Check what this machine supports and what it needs for the glass UI\n\
            capabilities  Print the telemetry capability matrix (available / why not)\n\
            run           Start the desktop shell (Windows only)\n\
+           window-selftest [frames] [--report PATH]\n\
+                         Render real frames, write a JSON report, exit (Windows only)\n\
+           cleanup       Restore the desktop and disarm the watchdog (used by the uninstaller)\n\
            version       Print version and target\n\
            help          This text",
         env!("CARGO_PKG_VERSION")
@@ -114,21 +125,59 @@ fn doctor() {
     for line in aether_platform::backend::probe_report() {
         println!("  {line}");
     }
+    let root = aether_platform::data_root();
+    println!("  data root: {}", root.display());
+    println!("  diagnostics: {}", root.join("diagnostics.txt").display());
     if !aether_platform::has_native_desktop() {
         println!("  The glass renderer, hotkeys, AppBar reservation and desktop capture require Windows 10/11.");
         println!("  Run `aether capabilities` to see the telemetry matrix for this host.");
     }
 }
 
-fn run_shell() -> ExitCode {
+fn cleanup() -> ExitCode {
+    match aether_platform::backend::cleanup() {
+        Ok(()) => {
+            println!(
+                "AETHER cleanup complete: desktop restored, watchdog disarmed ({})",
+                aether_platform::target_triple()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("AETHER cleanup failed: {error}");
+            ExitCode::from(4)
+        }
+    }
+}
+
+fn window_selftest(rest: &[String]) -> ExitCode {
+    let options = LaunchOptions::from_args(rest);
+    let frames = options.selftest_frames.unwrap_or(30);
+    match aether_platform::backend::run_window_selftest(frames, options.report.clone()) {
+        Ok(code) => ExitCode::from(code.clamp(0, 255) as u8),
+        Err(error) => {
+            eprintln!("AETHER window self-test could not run: {error}");
+            ExitCode::from(3)
+        }
+    }
+}
+
+fn run_shell(rest: &[String]) -> ExitCode {
+    let options = LaunchOptions::from_args(rest);
     #[cfg(windows)]
     {
         // The launcher window owns the message loop and blocks until it is closed.
-        match aether_platform::backend::run_launcher() {
+        match aether_platform::backend::run_launcher_with(options) {
             Ok(code) => ExitCode::from(code.clamp(0, 255) as u8),
             Err(error) => {
                 eprintln!("AETHER could not open the launcher: {error}");
                 eprintln!("Run `aether doctor` to see which graphics capabilities failed.");
+                eprintln!(
+                    "The launcher's own diagnostics are written to {}",
+                    aether_platform::data_root()
+                        .join("diagnostics.txt")
+                        .display()
+                );
                 ExitCode::from(3)
             }
         }
@@ -137,8 +186,9 @@ fn run_shell() -> ExitCode {
     {
         eprintln!(
             "AETHER shell needs a Windows desktop (DirectComposition + D3D11).\n\
-             This binary is {}; `aether selftest` proves the engine works here.",
-            aether_platform::target_triple()
+             This binary is {} ({}) ; `aether selftest` proves the engine works here.",
+            aether_platform::target_triple(),
+            options.describe()
         );
         ExitCode::from(3)
     }
@@ -244,11 +294,30 @@ mod selftest {
         }
         let material = material_for_id("frosted");
         let uniforms = GlassUniforms::from_material(&material, [1920, 1080], 1.5, 0.4, 0.7);
-        if std::mem::size_of::<GlassUniforms>() != 112 {
-            return Err("constant buffer is not 112 bytes".into());
+        // 10 float4 registers: the five-pass pipeline needs a blur axis, a backdrop
+        // region, reveal progress and the render mode in the same buffer.
+        if std::mem::size_of::<GlassUniforms>() != 160 {
+            return Err(format!(
+                "constant buffer is {} bytes, expected 160",
+                std::mem::size_of::<GlassUniforms>()
+            ));
         }
         if uniforms.blur_radius <= 0.0 {
             return Err("blur radius must be positive".into());
+        }
+        let pass = uniforms.with_pass_dir([1.0, 0.0]);
+        if pass.pass_dir != [1.0, 0.0] || pass.blur_radius != uniforms.blur_radius {
+            return Err("per-pass uniforms do not carry the blur axis".into());
+        }
+        let region = uniforms
+            .with_backdrop_region([0.25, 0.5], [0.5, 0.5])
+            .with_reveal(0.4)
+            .with_mode(aether_glass::optics::GlassMode::Acrylic);
+        if region.uv_offset != [0.25, 0.5] || region.uv_scale != [0.5, 0.5] {
+            return Err("backdrop region mapping was not applied".into());
+        }
+        if (region.reveal - 0.4).abs() > 1e-6 || (region.mode - 1.0).abs() > 1e-6 {
+            return Err("reveal/mode uniforms were not applied".into());
         }
         let missing = aether_glass::hlsl::validate();
         if !missing.is_empty() {

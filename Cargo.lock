@@ -123,6 +123,7 @@ dependencies = [
  "aether-glass",
  "aether-search",
  "aether-sysinfo",
+ "serde_json",
  "windows",
 ]
 
@@ -144,6 +145,21 @@ dependencies = [
  "serde_json",
  "sha2",
  "zeroize",
+]
+
+[[package]]
+name = "aether-services"
+version = "0.1.0"
+dependencies = [
+ "aether-automation",
+ "aether-core",
+ "aether-extensions",
+ "aether-files",
+ "aether-indexer",
+ "aether-platform",
+ "aether-security",
+ "aether-sysinfo",
+ "aether-widgets",
 ]
 
 [[package]]

@@ -7,8 +7,8 @@
 
 use windows::core::{Interface, Result as WinResult};
 use windows::Win32::Foundation::HWND;
-use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_1;
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
+use windows::Win32::Graphics::Direct3D::{D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_11_1};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
     D3D11_SDK_VERSION,
@@ -40,34 +40,71 @@ pub struct GpuContext {
     pub adapter_name: String,
 }
 
+/// Feature levels in the order they are attempted. 11_1 is preferred, but older
+/// Windows 10 drivers and every WARP configuration below Windows 10 1809 only
+/// expose 11_0 or 10_1, and refusing those would turn a working machine into a
+/// "glass unavailable" dialog for no reason.
+pub const FEATURE_LEVELS: [D3D_FEATURE_LEVEL; 4] = [
+    D3D_FEATURE_LEVEL_11_1,
+    windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0,
+    windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_10_1,
+    windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_10_0,
+];
+
 pub fn create_device(hardware: bool) -> WinResult<(ID3D11Device, ID3D11DeviceContext)> {
-    let levels = [D3D_FEATURE_LEVEL_11_1];
     let driver = if hardware {
         D3D_DRIVER_TYPE_HARDWARE
     } else {
         D3D_DRIVER_TYPE_WARP
     };
-    let mut device = None;
-    let mut context = None;
-    unsafe {
-        D3D11CreateDevice(
-            None::<&IDXGIAdapter>,
-            driver,
-            None::<&windows::Win32::Foundation::HMODULE>,
-            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-            Some(&levels),
-            D3D11_SDK_VERSION,
-            Some(&mut device),
-            None,
-            Some(&mut context),
-        )?;
+    let mut last = windows::core::Error::from(windows::Win32::Foundation::E_FAIL);
+    for level in FEATURE_LEVELS {
+        let mut device = None;
+        let mut context = None;
+        let levels = [level];
+        let outcome = unsafe {
+            D3D11CreateDevice(
+                None::<&IDXGIAdapter>,
+                driver,
+                None::<&windows::Win32::Foundation::HMODULE>,
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                Some(&levels),
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )
+        };
+        match outcome {
+            Ok(()) => {
+                if let (Some(d), Some(c)) = (device, context) {
+                    return Ok((d, c));
+                }
+                last = windows::core::Error::from(windows::Win32::Foundation::E_FAIL);
+            }
+            Err(error) => last = error,
+        }
     }
-    match (device, context) {
-        (Some(d), Some(c)) => Ok((d, c)),
-        _ => Err(windows::core::Error::from(
-            windows::Win32::Foundation::E_FAIL,
-        )),
-    }
+    Err(last)
+}
+
+/// Errors that mean the device, not the frame, is gone.
+///
+/// DXGI reports these when the driver is reset, the GPU is removed (eGPU unplug,
+/// driver update, TDR) or the adapter is hung. The only correct response is to
+/// release every device object and rebuild; retrying the same swap chain loops.
+pub fn device_lost(error: &windows::core::Error) -> bool {
+    const DXGI_ERROR_DEVICE_REMOVED: u32 = 0x887A_0005;
+    const DXGI_ERROR_DEVICE_RESET: u32 = 0x887A_0007;
+    const DXGI_ERROR_DEVICE_HUNG: u32 = 0x887A_0006;
+    const D2DERR_RECREATE_TARGET: u32 = 0x8899_0028;
+    matches!(
+        error.code().0 as u32,
+        DXGI_ERROR_DEVICE_REMOVED
+            | DXGI_ERROR_DEVICE_RESET
+            | DXGI_ERROR_DEVICE_HUNG
+            | D2DERR_RECREATE_TARGET
+    )
 }
 
 impl GpuContext {
@@ -77,13 +114,24 @@ impl GpuContext {
     /// have no usable D3D11 adapter). The `hardware` flag reports which one was used
     /// so Settings can say so instead of guessing.
     pub fn new(hwnd: HWND, width: u32, height: u32) -> WinResult<Self> {
+        Self::new_with_mode(hwnd, width, height, false)
+    }
+
+    /// `software` forces the WARP rasteriser, which is what the installer smoke
+    /// test and `--software` use on GPU-less machines.
+    pub fn new_with_mode(hwnd: HWND, width: u32, height: u32, software: bool) -> WinResult<Self> {
         let width = width.max(1);
         let height = height.max(1);
-        let (device, context, hardware) = match create_device(true) {
-            Ok((d, c)) => (d, c, true),
-            Err(_) => {
-                let (d, c) = create_device(false)?;
-                (d, c, false)
+        let (device, context, hardware) = if software {
+            let (d, c) = create_device(false)?;
+            (d, c, false)
+        } else {
+            match create_device(true) {
+                Ok((d, c)) => (d, c, true),
+                Err(_) => {
+                    let (d, c) = create_device(false)?;
+                    (d, c, false)
+                }
             }
         };
 

@@ -1,37 +1,47 @@
-// AETHER Glass — composite and refraction pass.
+// AETHER Glass — five-pass composite and refraction pipeline.
 //
-// Pipeline (all fullscreen passes on the D3D11 immediate context):
-//   1. PS_Downsample  backdrop texture -> half resolution
-//   2. PS_Blur        separable gaussian (two passes, H then V)
-//   3. PS_Displacement computes per-pixel UV offset from the rounded-rect SDF
-//                     with per-channel chromatic dispersion
-//   4. PS_Composite   samples the refracted blurred backdrop, applies tint,
-//                     saturation, Fresnel rim and contact shadow
+// Passes (all fullscreen triangles on the D3D11 immediate context):
+//   1. PS_Downsample  captured desktop -> quarter-tone prefilter
+//   2. PS_Blur        separable gaussian, horizontal  (g_passDir = 1,0)
+//   3. PS_Blur        separable gaussian, vertical    (g_passDir = 0,1)
+//   4. PS_Displacement rounded-rect SDF lens with per-channel chromatic dispersion
+//   5. PS_Composite   adaptive tint, Fresnel rim, reflection sweep, reveal, output
 //
-// The backdrop is a captured desktop region. It is never read back to the CPU and
-// never leaves the GPU.
+// The backdrop is a captured desktop region: never read back to the CPU, never
+// written to disk and never uploaded anywhere. UVs are remapped from the panel into
+// the captured desktop with g_uvOffset/g_uvScale, so the glass refracts the pixels
+// that are actually behind it even though the panel is a fraction of the screen.
 
 cbuffer GlassConstants : register(b0)
 {
     float4 g_tint;              // straight RGBA tint
     float4 g_highlight;         // rgb = specular colour, a = strength
-    float2 g_invBackdropSize;   // 1 / backdrop dimensions
+    float2 g_invBackdropSize;   // 1 / panel dimensions in pixels
     float  g_radius;            // corner radius, physical px
     float  g_refraction;        // lens displacement strength 0..1
     float  g_thickness;         // apparent pane thickness
     float  g_dispersion;        // chromatic dispersion 0..1
     float  g_saturation;        // backdrop saturation multiplier
-    float  g_time;              // seconds, drives animated highlight sweep
+    float  g_time;              // seconds, drives the animated highlight sweep
     float  g_luminance;         // median backdrop luminance 0..1
     float  g_opacity;           // surface opacity 0..1
     float  g_blurRadius;        // gaussian sigma in px
     float4 g_corners;           // tl, tr, br, bl radii
     float4 g_shadow;            // x contact alpha, y spread, z ambient, w ambient blur
+    float2 g_passDir;           // (1,0) horizontal blur, (0,1) vertical blur
+    float2 g_uvOffset;          // panel top-left inside the captured desktop
+    float2 g_uvScale;           // panel size as a fraction of the desktop
+    float  g_reveal;            // spring-driven appear progress 0..1
+    float  g_adaptive;          // adaptive-transparency amount 0..1
+    float  g_dpiScale;          // window DPI scale
+    float  g_mode;              // 0 refraction, 1 acrylic, 2 opaque
+    float  g_rimWidth;          // lit rim width in physical px
+    float  g_reflection;        // reflected band strength 0..1
     float  g_pad;
 };
 
 Texture2D    BackdropTex  : register(t0);
-Texture2D    SurfaceTex   : register(t1);  // optional content (icons/text) already drawn
+Texture2D    SurfaceTex   : register(t1);  // reserved for composited content
 SamplerState LinearClamp  : register(s0);
 
 static const float PI = 3.14159265f;
@@ -72,26 +82,34 @@ VSOut VS_Fullscreen(uint id : SV_VertexID)
     return o;
 }
 
+// Panel-local UV -> desktop UV, clamped so a panel at the screen edge never wraps.
+float2 desktopUV(float2 uv)
+{
+    return saturate(g_uvOffset + uv * g_uvScale);
+}
+
 float4 PS_Downsample(VSOut i) : SV_TARGET
 {
-    // 4-tap box filter, deliberately cheap: the gaussian does the heavy lifting.
-    float2 t = g_invBackdropSize;
-    float3 c = BackdropTex.SampleLevel(LinearClamp, i.uv + float2(-t.x, -t.y) * 0.5f, 0).rgb;
-    c += BackdropTex.SampleLevel(LinearClamp, i.uv + float2( t.x, -t.y) * 0.5f, 0).rgb;
-    c += BackdropTex.SampleLevel(LinearClamp, i.uv + float2(-t.x,  t.y) * 0.5f, 0).rgb;
-    c += BackdropTex.SampleLevel(LinearClamp, i.uv + float2( t.x,  t.y) * 0.5f, 0).rgb;
+    // 4-tap prefilter. The backdrop is screen sized, so its texel size is the panel
+    // texel scaled by how much of the screen the panel covers.
+    float2 texel = g_invBackdropSize * g_uvScale * 0.5f;
+    float2 uv = desktopUV(i.uv);
+    float3 c = BackdropTex.SampleLevel(LinearClamp, saturate(uv + float2(-texel.x, -texel.y)), 0).rgb;
+    c += BackdropTex.SampleLevel(LinearClamp, saturate(uv + float2( texel.x, -texel.y)), 0).rgb;
+    c += BackdropTex.SampleLevel(LinearClamp, saturate(uv + float2(-texel.x,  texel.y)), 0).rgb;
+    c += BackdropTex.SampleLevel(LinearClamp, saturate(uv + float2( texel.x,  texel.y)), 0).rgb;
     return float4(c * 0.25f, 1.0f);
 }
 
-// Separable gaussian. `dir` is (1,0) or (0,1); callers run it twice.
-float4 PS_Blur(VSOut i, float2 dir : DIRECTION) : SV_TARGET
+// Separable gaussian. g_passDir selects the axis; callers run both directions.
+float4 PS_Blur(VSOut i) : SV_TARGET
 {
-    float sigma = max(g_blurRadius, 0.001f) * 0.25f;
-    float2 texel = g_invBackdropSize * dir;
+    float sigma = max(g_blurRadius, 0.001f) * 0.32f;
+    float2 texel = g_invBackdropSize * g_passDir;
     float3 acc = 0;
     float wsum = 0;
     [unroll]
-    for (int k = -8; k <= 8; ++k)
+    for (int k = -10; k <= 10; ++k)
     {
         float w = exp(-(k * k) / (2.0f * sigma * sigma));
         acc += BackdropTex.SampleLevel(LinearClamp, i.uv + texel * k, 0).rgb * w;
@@ -100,7 +118,7 @@ float4 PS_Blur(VSOut i, float2 dir : DIRECTION) : SV_TARGET
     return float4(acc / max(wsum, 1e-5f), 1.0f);
 }
 
-// Per-pixel refraction UV offset. Blue is bent slightly further than red, which is
+// Per-pixel refraction UV offset. Blue bends slightly further than red, which is
 // what produces the thin colour fringe along curved edges.
 float2 refractionOffset(float2 uv, float2 sizePx, float channelScale)
 {
@@ -124,9 +142,9 @@ float4 PS_Displacement(VSOut i) : SV_TARGET
     float2 uvG = i.uv + refractionOffset(i.uv, sizePx, 1.0f);
     float2 uvB = i.uv + refractionOffset(i.uv, sizePx, 1.0f + d);
     float3 c;
-    c.r = BackdropTex.SampleLevel(LinearClamp, uvR, 0).r;
-    c.g = BackdropTex.SampleLevel(LinearClamp, uvG, 0).g;
-    c.b = BackdropTex.SampleLevel(LinearClamp, uvB, 0).b;
+    c.r = BackdropTex.SampleLevel(LinearClamp, saturate(uvR), 0).r;
+    c.g = BackdropTex.SampleLevel(LinearClamp, saturate(uvG), 0).g;
+    c.b = BackdropTex.SampleLevel(LinearClamp, saturate(uvB), 0).b;
     return float4(c, 1.0f);
 }
 
@@ -149,6 +167,16 @@ float4 PS_Composite(VSOut i) : SV_TARGET
         discard;
 
     float3 backdrop = BackdropTex.SampleLevel(LinearClamp, i.uv, 0).rgb;
+    if (g_mode > 1.5f)
+    {
+        // Opaque fallback: no captured content at all.
+        backdrop = g_tint.rgb;
+    }
+    else if (g_mode > 0.5f)
+    {
+        // Acrylic fallback: a neutral DWM-like base, tinted.
+        backdrop = lerp(float3(0.13f, 0.14f, 0.17f), g_tint.rgb, 0.35f);
+    }
     backdrop = applySaturation(backdrop, g_saturation);
 
     // Adaptive tint: lift the glass toward the tint colour, and compensate for very
@@ -164,7 +192,7 @@ float4 PS_Composite(VSOut i) : SV_TARGET
     float fresnelF0 = 0.04f;
     float fresnelTerm = fresnelF0 + (1.0f - fresnelF0) * pow(1.0f - cosTheta, 5.0f);
 
-    // Animated specular sweep across the top-left corner of the pane.
+    // Animated specular sweep across the pane.
     float sweep = frac(g_time * 0.08f);
     float2 dir = normalize(float2(0.6f, 0.8f));
     float grad = saturate(dot(i.uv - 0.5f, dir) + 0.5f);
@@ -173,15 +201,30 @@ float4 PS_Composite(VSOut i) : SV_TARGET
 
     float3 color = tinted + g_highlight.rgb * (rimLight * 0.55f + specular * 0.18f);
 
+    // Reflection: a soft band along the top edge and a cool wash in the upper half,
+    // which is what makes a glass pane read as a physical surface rather than a blur.
+    float topBand = saturate(1.0f - i.uv.y * 5.0f);
+    float upperWash = saturate(1.0f - i.uv.y) * 0.05f;
+    color += g_highlight.rgb * (topBand * g_reflection * 0.10f + upperWash);
+
     // Edge-based light bending: a thin bright line just inside the border.
-    float border = smoothstep(g_radius * 0.0f, 1.5f, abs(sd)) * smoothstep(3.0f, 0.0f, abs(sd));
+    float border = smoothstep(0.0f, g_rimWidth, abs(sd))
+                 * smoothstep(g_rimWidth * 2.0f, 0.0f, abs(sd));
     color += g_highlight.rgb * border * g_highlight.a * 0.25f;
 
-    // Contact shadow is drawn by the compositor outside the surface; we only darken
-    // the innermost pixels slightly where the surface meets the wallpaper.
+    // Contact shadow: darken the innermost pixels slightly where the surface meets
+    // the wallpaper. The compositor draws the drop shadow outside the surface.
     float contact = saturate(1.0f - abs(sd) / (g_shadow.y * 2.0f));
     color *= 1.0f - contact * g_shadow.x * 0.35f;
 
-    float alpha = saturate(g_opacity + fresnelTerm * 0.06f) * coverage;
-    return float4(saturate(color), alpha);
+    // Adaptive transparency: mid-grey backdrops are the hard case for contrast, so
+    // the pane becomes more opaque there instead of failing WCAG AA.
+    float midGrey = saturate((abs(g_luminance - 0.5f) * 2.0f - 0.35f) * -1.0f + 1.0f);
+    float adaptiveOpacity = lerp(g_opacity, min(1.0f, g_opacity + 0.28f), midGrey * g_adaptive);
+
+    float alpha = saturate(adaptiveOpacity + fresnelTerm * 0.06f) * coverage * g_reveal;
+    // Reveal also darkens the first frames slightly so the panel fades rather than pops.
+    color *= lerp(0.86f, 1.0f, g_reveal);
+    // Premultiplied output: the composite blend is (ONE, INV_SRC_ALPHA).
+    return float4(saturate(color) * alpha, alpha);
 }

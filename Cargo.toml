@@ -14,6 +14,7 @@ members = [
     "crates/aether-extensions",
     "crates/aether-security",
     "crates/aether-platform",
+    "crates/aether-services",
     "crates/aether-app",
 ]
 
@@ -46,6 +47,7 @@ aether-automation = { path = "crates/aether-automation" }
 aether-extensions = { path = "crates/aether-extensions" }
 aether-security = { path = "crates/aether-security" }
 aether-platform = { path = "crates/aether-platform" }
+aether-services = { path = "crates/aether-services" }
 
 # Size and latency budget: the base executable is meant to stay small and start
 # fast, so optimisation favours size with full LTO and symbols stripped.

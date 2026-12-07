@@ -1,12 +1,15 @@
 //! Windows backend.
 
+pub mod actions;
 pub mod backdrop;
 pub mod device;
 pub mod discovery;
 pub mod glass;
 pub mod processes;
+pub mod selftest;
 pub mod shell;
 pub mod text;
+pub mod tray;
 pub mod watchdog;
 pub mod window;
 
@@ -75,7 +78,61 @@ pub fn probe_report() -> Vec<String> {
     ));
     lines
 }
+/// Show a fatal error even though a Windows-subsystem process has no console.
+pub fn report_fatal(message: &str) {
+    let body: Vec<u16> = message.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
+            None::<&windows::Win32::Foundation::HWND>,
+            windows::core::PCWSTR(body.as_ptr()),
+            windows::core::w!("AETHER OS"),
+            windows::Win32::UI::WindowsAndMessaging::MB_ICONERROR
+                | windows::Win32::UI::WindowsAndMessaging::MB_OK,
+        );
+    }
+}
+
+/// Informational text for `--help` in a GUI process.
+pub fn report_info(message: &str) {
+    let body: Vec<u16> = message.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
+            None::<&windows::Win32::Foundation::HWND>,
+            windows::core::PCWSTR(body.as_ptr()),
+            windows::core::w!("AETHER OS"),
+            windows::Win32::UI::WindowsAndMessaging::MB_ICONINFORMATION
+                | windows::Win32::UI::WindowsAndMessaging::MB_OK,
+        );
+    }
+}
+
+/// Pre-uninstall cleanup: restore the desktop and disarm the crash watchdog.
+///
+/// The uninstaller runs this before removing files so a reserved AppBar strip or a
+/// stale recovery marker can never outlive the application.
+pub fn cleanup() -> Result<(), String> {
+    let root = crate::data_root();
+    let watchdog = watchdog::Watchdog::new(&root);
+    watchdog.disarm();
+    watchdog::restore_full_work_area();
+    Ok(())
+}
+
 pub use discovery::{discover_installed, installed_store_packages_supported};
 pub use shell::{HotkeyId, ShellState};
 pub use watchdog::Watchdog;
-pub use window::run_launcher;
+pub use window::{run_launcher, run_launcher_with};
+
+/// Render `frames` real frames, write the JSON report and exit.
+///
+/// Used by the Windows CI job and the installer smoke test: it proves the process
+/// starts, creates a composition surface, compiles the five-pass shader pipeline and
+/// presents frames, on a machine that may have no GPU at all.
+pub fn run_window_selftest(frames: u32, report: Option<std::path::PathBuf>) -> Result<i32, String> {
+    window::run_launcher_with(crate::LaunchOptions {
+        software: false,
+        startup_hidden: false,
+        selftest_frames: Some(frames.max(1)),
+        report,
+    })
+}

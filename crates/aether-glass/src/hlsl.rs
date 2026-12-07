@@ -79,10 +79,18 @@ pub fn validate() -> Vec<String> {
     missing
 }
 
-/// The HLSL constant buffer must match `GlassUniforms` in `optics.rs`: 7 float4
+/// The HLSL constant buffer must match `GlassUniforms` in `optics.rs`: 9 float4
 /// registers. This guard catches a change made in only one of the two places.
 pub fn constant_buffer_is_consistent() -> bool {
-    GLASS_HLSL.contains("cbuffer GlassConstants") && GLASS_HLSL.contains("float4 g_shadow;")
+    GLASS_HLSL.contains("cbuffer GlassConstants")
+        && GLASS_HLSL.contains("float4 g_shadow;")
+        && GLASS_HLSL.contains("float2 g_passDir;")
+        && GLASS_HLSL.contains("float2 g_uvOffset;")
+        && GLASS_HLSL.contains("float2 g_uvScale;")
+        && GLASS_HLSL.contains("float  g_reveal;")
+        && GLASS_HLSL.contains("float  g_adaptive;")
+        && GLASS_HLSL.contains("float  g_dpiScale;")
+        && GLASS_HLSL.contains("float  g_mode;")
 }
 
 #[cfg(test)]
@@ -92,6 +100,20 @@ mod tests {
     #[test]
     fn all_entry_points_are_present() {
         assert_eq!(validate(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn blur_is_separable_on_one_axis() {
+        // A separable gaussian reads the direction from the constant buffer; a
+        // pixel-shader input semantic would never be supplied by the fullscreen
+        // vertex shader and the pass would silently do nothing.
+        assert!(GLASS_HLSL.contains("g_invBackdropSize * g_passDir"));
+        assert!(!GLASS_HLSL.contains(": DIRECTION"));
+    }
+
+    #[test]
+    fn composite_publishes_premultiplied_alpha() {
+        assert!(GLASS_HLSL.contains("saturate(color) * alpha"));
     }
 
     #[test]

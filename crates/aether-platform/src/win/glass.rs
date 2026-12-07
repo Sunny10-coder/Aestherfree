@@ -96,6 +96,8 @@ pub struct GlassPipeline {
     blend_opaque: ID3D11BlendState,
     a: Intermediate,
     b: Intermediate,
+    /// Current render size; every pass covers the whole surface.
+    size: (u32, u32),
 }
 
 impl GlassPipeline {
@@ -211,6 +213,7 @@ impl GlassPipeline {
             blend_opaque: blend_opaque.ok_or_else(|| windows::core::Error::from(E_FAIL))?,
             a,
             b,
+            size: (width.max(1), height.max(1)),
         })
     }
 
@@ -220,6 +223,7 @@ impl GlassPipeline {
         }
         self.a = create_intermediate(device, width, height)?;
         self.b = create_intermediate(device, width, height)?;
+        self.size = (width.max(1), height.max(1));
         Ok(())
     }
 
@@ -252,9 +256,12 @@ impl GlassPipeline {
         srv: &ID3D11ShaderResourceView,
         target: &ID3D11RenderTargetView,
         blend: &ID3D11BlendState,
-        size: (u32, u32),
-    ) {
-        let (width, height) = size;
+        uniforms: &GlassUniforms,
+    ) -> WinResult<()> {
+        // Each pass uploads its own constants: the blur axis changes per pass, so a
+        // single upload per frame would make both blur directions identical.
+        self.upload(context, uniforms)?;
+        let (width, height) = self.size;
         unsafe {
             let viewport = D3D11_VIEWPORT {
                 TopLeftX: 0.0,
@@ -279,67 +286,65 @@ impl GlassPipeline {
             context.PSSetShaderResources(0, Some(&[Some(srv.clone())]));
             context.Draw(3, 0);
         }
+        Ok(())
     }
 
-    /// Render one glass surface. `backdrop` is the captured desktop region (or a
-    /// 1x1 black texture when capture is unavailable).
+    /// Render one glass surface: five passes, one frame.
+    ///
+    /// `backdrop` is the captured desktop (or a 1x1 black texture when capture is
+    /// unavailable, in which case the composites' acrylic/opaque mode draws a solid
+    /// tint instead of sampling garbage).
     pub fn render(
         &mut self,
         context: &ID3D11DeviceContext,
         backdrop: &ID3D11ShaderResourceView,
         back_buffer: &ID3D11RenderTargetView,
         uniforms: &GlassUniforms,
-        width: u32,
-        height: u32,
     ) -> WinResult<()> {
-        self.upload(context, uniforms)?;
-        // 1. Downsample.
+        // 1. Downsample the panel region of the captured desktop into ping A.
         self.pass(
             context,
             &self.pixel_downsample,
             backdrop,
             &self.a.rtv,
             &self.blend_opaque,
-            (width, height),
-        );
-        // 2/3. Separable blur (shader samples both axes from the previous pass; the
-        //     second pass uses the horizontally blurred texture).
+            uniforms,
+        )?;
+        // 2. Separable blur, horizontal: A -> B.
         self.pass(
             context,
             &self.pixel_blur,
             &self.a.srv,
             &self.b.rtv,
             &self.blend_opaque,
-            (width, height),
-        );
+            &uniforms.with_pass_dir([1.0, 0.0]),
+        )?;
+        // 3. Separable blur, vertical: B -> A.
         self.pass(
             context,
             &self.pixel_blur,
             &self.b.srv,
             &self.a.rtv,
             &self.blend_opaque,
-            (width, height),
-        );
-        // 4. Chromatic displacement.
+            &uniforms.with_pass_dir([0.0, 1.0]),
+        )?;
+        // 4. Lens displacement and chromatic dispersion: A -> B.
         self.pass(
             context,
             &self.pixel_displacement,
             &self.a.srv,
             &self.b.rtv,
             &self.blend_opaque,
-            (width, height),
-        );
-        // 5. Preserve the displaced result for the next frame's blur history.
-        std::mem::swap(&mut self.a, &mut self.b);
-        // 6. Composite onto the window.
+            uniforms,
+        )?;
+        // 5. Composite (tint, Fresnel, reflection, reveal) straight to the window.
         self.pass(
             context,
             &self.pixel_composite,
-            &self.a.srv,
+            &self.b.srv,
             back_buffer,
             &self.blend_premultiplied,
-            (width, height),
-        );
-        Ok(())
+            uniforms,
+        )
     }
 }

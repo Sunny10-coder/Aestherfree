@@ -1,0 +1,18 @@
+[package]
+name = "aether-services"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Reusable host services: files, vault, index, automation, extensions and widgets in one interface"
+
+[dependencies]
+aether-core.workspace = true
+aether-files.workspace = true
+aether-indexer.workspace = true
+aether-security.workspace = true
+aether-automation.workspace = true
+aether-extensions.workspace = true
+aether-widgets.workspace = true
+aether-sysinfo.workspace = true
+aether-platform.workspace = true

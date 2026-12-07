@@ -10,6 +10,13 @@ description = "AETHER OS command-line entry point: self-test, capability report,
 name = "aether"
 path = "src/main.rs"
 
+# The graphical entry point. A Windows-subsystem binary, so double clicking it opens
+# the launcher without a console window. Kept separate from the console `aether`
+# binary so scripting and selftest output stay visible.
+[[bin]]
+name = "AETHER"
+path = "src/gui.rs"
+
 [dependencies]
 aether-core.workspace = true
 aether-glass.workspace = true
