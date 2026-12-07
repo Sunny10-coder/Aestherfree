@@ -21,9 +21,9 @@ bundled browser, no telemetry.
 ## What runs today
 
 ```bash
-cargo run -p aether-app --bin aether -- selftest      # cross-crate checks, real temp files
-cargo run -p aether-app --bin aether -- doctor        # what this machine can do
-cargo run -p aether-app --bin aether -- capabilities  # telemetry capability matrix
+cargo run -p aether-app --bin aether-cli -- selftest      # cross-crate checks, real temp files
+cargo run -p aether-app --bin aether-cli -- doctor        # what this machine can do
+cargo run -p aether-app --bin aether-cli -- capabilities  # telemetry capability matrix
 cargo test --workspace                                # unit tests
 ```
 
@@ -42,7 +42,10 @@ AETHER.exe --cleanup                        restore the desktop (used by the uni
 
 ## Layout
 
-15 crates, two binaries (`AETHER.exe` GUI, `aether.exe` console):
+15 crates, two binaries: `AETHER.exe` (GUI subsystem, opens the launcher) and
+`aether-cli.exe` (console). The console tool is deliberately not named `aether.exe`:
+Windows file names are case-insensitive, so `aether.exe` and `AETHER.exe` would be the
+same file and the two binaries could not coexist in one directory.
 
 | Crate | Responsibility |
 |---|---|
@@ -67,7 +70,7 @@ AETHER.exe --cleanup                        restore the desktop (used by the uni
 ```powershell
 # Rust stable + MSVC build tools, then:
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1 -Release
-# -> dist/AETHER.exe (GUI) and dist/aether.exe (console)
+# -> dist/AETHER.exe (GUI) and dist/aether-cli.exe (console)
 
 powershell -ExecutionPolicy Bypass -File scripts/release.ps1
 # -> additionally dist/AETHER-Setup.exe when Inno Setup 6 is installed

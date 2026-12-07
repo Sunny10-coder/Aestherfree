@@ -34,9 +34,11 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "tests failed" }
     }
 
-    # Two binaries: the graphical launcher (AETHER.exe, Windows subsystem) and the
-    # console tool (aether.exe) used by scripts, CI and the uninstaller.
-    $cargoArgs = @('build', '-p', 'aether-app', '--bins', '--target', $Target)
+    # Two binaries, compiled explicitly so neither can be forgotten: the graphical
+    # launcher (AETHER.exe, Windows subsystem) and the console tool (aether-cli.exe).
+    # The console tool is NOT aether.exe: Windows file names are case-insensitive, so
+    # aether.exe and AETHER.exe would be the same file.
+    $cargoArgs = @('build', '-p', 'aether-app', '--target', $Target, '--bin', 'AETHER', '--bin', 'aether-cli')
     if ($Release) { $cargoArgs += '--release' }
     Write-Host "==> cargo $($cargoArgs -join ' ')"
     & cargo @cargoArgs
@@ -46,7 +48,7 @@ try {
     $dist = Join-Path $root 'dist'
     New-Item -ItemType Directory -Force -Path $dist | Out-Null
 
-    foreach ($name in @('AETHER.exe', 'aether.exe')) {
+    foreach ($name in @('AETHER.exe', 'aether-cli.exe')) {
         $src = Join-Path $root "target\$Target\$outDir\$name"
         if (-not (Test-Path $src)) { throw "expected binary missing: $src" }
         Copy-Item $src (Join-Path $dist $name) -Force

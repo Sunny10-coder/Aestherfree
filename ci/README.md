@@ -27,16 +27,24 @@ refusing to allow a Personal Access Token to create or update workflow
 
 1. `cargo fmt --check`, `clippy -D warnings`, `cargo test --workspace`, `selftest` for
    the Windows target;
-2. builds `AETHER.exe` (GUI subsystem) and `aether.exe` (console) in release;
+2. validates `scripts/*.ps1` (AST parse + PSScriptAnalyzer) and proves the smoke test
+   rejects an empty `-Setup` argument;
+3. builds `AETHER.exe` (GUI subsystem) and `aether-cli.exe` (console) in release, both
+   named explicitly, and fails if an `aether.exe` appears (Windows would treat it as
+   the same file as `AETHER.exe`);
 3. runs `AETHER.exe --selftest-window 20 --report selftest-window.json`, which creates
    the real composition window, renders twenty frames through the five-pass shader
    pipeline and prints the JSON report;
-4. assembles the portable package (`AETHER-portable-x86_64-pc-windows-msvc.zip`);
-5. installs Inno Setup 6 from Chocolatey and builds `AETHER-Setup.exe`;
-6. runs `scripts/smoke-test.ps1`: silent install, Start Menu shortcut, `--startup`
-   autostart value, GUI startup, tray startup, first-frame rendering, silent
-   uninstall, and removal of the executable, shortcut and autostart value;
-7. uploads both artifacts with `retention-days: 7` and no `target/` cache.
+5. stages the portable package in its own directory and asserts the installer did not
+   leak into it;
+6. installs Inno Setup 6 from Chocolatey and builds `AETHER-Setup.exe`;
+7. runs `scripts/smoke-test.ps1`: silent install, both executables present and
+   distinct, Start Menu shortcut, `--startup` autostart value, GUI startup, tray
+   startup, first-frame rendering with explicit non-zero pixel assertions, the console
+   self-test, silent uninstall, and removal of both executables, the shortcut and the
+   autostart value;
+8. zips only the staged portable directory, verifies the archive contents, and uploads
+   both artifacts with `retention-days: 7` and no `target/` cache.
 
 ## Known environment caveat
 

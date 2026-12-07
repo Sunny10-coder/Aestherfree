@@ -5,15 +5,18 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "AETHER OS entry points: the graphical launcher and the console tool"
-default-run = "aether"
+default-run = "aether-cli"
 
+# The console tool. Named `aether-cli` rather than `aether` on purpose: Windows file
+# names are case-insensitive, so `aether.exe` and `AETHER.exe` are the same path and
+# two binaries cannot reliably coexist in one directory.
 [[bin]]
-name = "aether"
+name = "aether-cli"
 path = "src/main.rs"
 
 # The graphical entry point. A Windows-subsystem binary, so double clicking it opens
-# the launcher without a console window. Kept separate from the console `aether`
-# binary so scripting and selftest output stay visible.
+# the launcher without a console window. Kept separate from `aether-cli` so scripting
+# and self-test output stay visible.
 [[bin]]
 name = "AETHER"
 path = "src/gui.rs"

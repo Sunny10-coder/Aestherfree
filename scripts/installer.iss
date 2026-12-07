@@ -2,7 +2,7 @@
 ;
 ; Build with:
 ;   iscc.exe /DMyAppVersion=0.1.0 /Odist scripts\installer.iss
-; Requires dist\AETHER.exe and dist\aether.exe (produced by scripts\build.ps1).
+; Requires dist\AETHER.exe and dist\aether-cli.exe (produced by scripts\build.ps1).
 ;
 ; Behaviour that matters:
 ;   * installs per user by default ({autopf} resolves to %LOCALAPPDATA%\Programs when
@@ -23,7 +23,9 @@
 #define MyAppName "AETHER"
 #define MyAppPublisher "AETHER"
 #define MyAppExeName "AETHER.exe"
-#define MyAppCliName "aether.exe"
+#define MyAppCliName "aether-cli.exe"
+; The console tool cannot be aether.exe: Windows file names are case-insensitive, so it
+; would be the same file as AETHER.exe.
 
 [Setup]
 AppId={{6F1C2F8E-2A63-4C9B-9F0E-5F1B3D2A7C41}

@@ -27,8 +27,6 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "build failed" }
 
     $dist = Join-Path $root 'dist'
-    $exe = Join-Path $dist 'AETHER.exe'
-
     Write-Host '==> SBOM (cargo metadata)'
     $metadata = cargo metadata --format-version 1 --all-features
     if ($LASTEXITCODE -ne 0) { throw "cargo metadata failed" }

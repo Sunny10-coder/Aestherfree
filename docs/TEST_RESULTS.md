@@ -8,7 +8,7 @@ GitHub Actions, `windows-latest`, target `x86_64-pc-windows-msvc`. Green run:
 
 | Commit | Result | Steps that ran |
 |---|---|---|
-| `5a96714` | **success** | `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `aether selftest`, `aether doctor` (informational), release build, packaging, artifact upload |
+| `5a96714` | **success** | `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `aether-cli selftest`, `aether-cli doctor` (informational), release build, packaging, artifact upload |
 
 That run is the first time any Windows code in this repository was executed. It covers
 the whole workspace compiling and linking with MSVC, the 272 unit tests, the 11
@@ -34,7 +34,7 @@ cargo clippy --workspace --all-targets -- -D warnings              clean
 cargo clippy -p aether-platform --all-targets \
       --target x86_64-pc-windows-msvc -- -D warnings               clean
 cargo test --workspace                                            272 passed, 0 failed
-cargo run -p aether-app --bin aether -- selftest                   11 checks, 0 failed
+cargo run -p aether-app --bin aether-cli -- selftest               11 checks, 0 failed
 ```
 
 `cargo clippy --target x86_64-pc-windows-msvc` is not a link step, but it does compile
@@ -100,7 +100,7 @@ reveal/mode uniforms.
 
 ```bash
 cargo test --workspace
-cargo run -p aether-app --bin aether -- selftest
+cargo run -p aether-app --bin aether-cli -- selftest
 cargo clippy -p aether-platform --all-targets --target x86_64-pc-windows-msvc -- -D warnings
 ```
 

@@ -8,7 +8,7 @@ Legend:
   unit-tests on `windows-latest` (green run recorded in `docs/TEST_RESULTS.md`), but does
   not exercise interactively.
 - **CI-executed** — code the CI job actually runs at runtime. Today this is limited to the
-  console path: `aether selftest` and `doctor`. The window/frame/installer test exists in
+  console path: `aether-cli selftest` and `doctor`. The window/frame/installer test exists in
   `ci/windows.yml` but needs a token with the `workflow` scope before GitHub will accept
   the workflow file.
 - **Type-checked** — Windows-only code that compiles for `x86_64-pc-windows-msvc` but has

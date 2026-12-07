@@ -1,13 +1,18 @@
-//! AETHER OS entry point.
+//! AETHER OS console entry point (`aether-cli`).
 //!
 //! This binary is the *host* shell: it proves the platform-independent engine works
-//! end to end (`aether selftest`), reports what the current machine can actually do
-//! (`aether doctor` / `aether capabilities`), and is the process the Windows shell
-//! will live in.
+//! end to end (`aether-cli selftest`), reports what the current machine can actually
+//! do (`aether-cli doctor` / `aether-cli capabilities`), and is the process the
+//! Windows shell will live in.
+//!
+//! It is deliberately *not* called `aether`: Windows file names are case-insensitive,
+//! so `aether.exe` and the graphical `AETHER.exe` would collide in one directory.
+//! With no arguments it still opens the launcher, so an old shortcut or a double click
+//! keeps working, and it detaches the console first.
 //!
 //! The graphical shell itself needs a Windows desktop: DirectComposition, D3D11 and
-//! GlobalAlloc'd message loops do not exist on this host, so `aether run` reports the
-//! missing platform instead of pretending to start.
+//! GlobalAlloc'd message loops do not exist on this host, so `aether-cli run` reports
+//! the missing platform instead of pretending to start.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -71,7 +76,10 @@ fn print_help() {
     println!(
         "AETHER OS {}\n\
          \n\
-         USAGE:\n  aether <command>\n\
+         USAGE:\n  aether-cli <command>\n\
+         \n\
+         The graphical launcher is AETHER.exe; it accepts --startup, --software,\n\
+         --selftest-window N --report PATH and --cleanup.\n\
          \n\
          COMMANDS:\n\
            selftest      Run the cross-crate self-test (config, glass, search, files,\n\
@@ -134,7 +142,7 @@ fn doctor() {
     println!("  diagnostics: {}", root.join("diagnostics.txt").display());
     if !aether_platform::has_native_desktop() {
         println!("  The glass renderer, hotkeys, AppBar reservation and desktop capture require Windows 10/11.");
-        println!("  Run `aether capabilities` to see the telemetry matrix for this host.");
+        println!("  Run `aether-cli capabilities` to see the telemetry matrix for this host.");
     }
 }
 
@@ -175,7 +183,7 @@ fn run_shell(rest: &[String]) -> ExitCode {
             Ok(code) => ExitCode::from(code.clamp(0, 255) as u8),
             Err(error) => {
                 eprintln!("AETHER could not open the launcher: {error}");
-                eprintln!("Run `aether doctor` to see which graphics capabilities failed.");
+                eprintln!("Run `aether-cli doctor` to see which graphics capabilities failed.");
                 eprintln!(
                     "The launcher's own diagnostics are written to {}",
                     aether_platform::data_root()
@@ -190,7 +198,7 @@ fn run_shell(rest: &[String]) -> ExitCode {
     {
         eprintln!(
             "AETHER shell needs a Windows desktop (DirectComposition + D3D11).\n\
-             This binary is {} ({}) ; `aether selftest` proves the engine works here.",
+             This binary is {} ({}) ; `aether-cli selftest` proves the engine works here.",
             aether_platform::target_triple(),
             options.describe()
         );
